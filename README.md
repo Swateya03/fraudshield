@@ -4,21 +4,29 @@
 
 ### Real-Time Card-Not-Present Fraud Detection
 
-![XGBoost + PU Learning](https://img.shields.io/badge/Model-XGBoost%20%2B%20PU%20Learning-f85149?style=for-the-badge)
-![AUC-ROC](https://img.shields.io/badge/AUC--ROC-0.94-3fb950?style=for-the-badge)
+![XGBoost](https://img.shields.io/badge/Model-XGBoost%20%2B%20Platt%20calibration-f85149?style=for-the-badge)
+![AUC-ROC](https://img.shields.io/badge/AUC--ROC-0.92%E2%80%930.93%20(verified)-3fb950?style=for-the-badge)
 ![PSI Drift Detection](https://img.shields.io/badge/PSI-Drift%20Detection-58a6ff?style=for-the-badge)
 
 ![Auto-Rollback](https://img.shields.io/badge/Auto--Rollback-Enabled-bc8cff?style=for-the-badge)
 ![SHAP](https://img.shields.io/badge/SHAP-Explanations-d29922?style=for-the-badge)
 ![A/B](https://img.shields.io/badge/A%2FB-Champion%2FChallenger-39d3f0?style=for-the-badge)
 
+<br>
+
+<a href="assets/fraudshield_intro.mp4">
+  <img src="assets/fraudshield_teaser.gif" width="720" alt="Animated intro: a shield robot scores a 3 a.m. crypto purchase at 0.8899 and blocks it, then shows the SHAP reasons">
+</a>
+
+<sub>▶ <a href="assets/fraudshield_intro.mp4"><b>Watch the 71-second intro</b></a> (with sound). It follows one real fraud burst from the synthetic dataset (customer <code>u_ee18177931</code>); every score and reason code on screen comes from a fresh run of this repo.</sub>
+
 </div>
 
 ---
 
-Most fraud ML systems are trained on **confirmed fraud labels** — but in production, most transactions are unlabeled: not confirmed fraud, but not confirmed legitimate either. FraudShield addresses this with **Elkan-Noto Positive-Unlabeled (PU) Learning**, treating unlabeled transactions as soft negatives weighted by confidence rather than hard negatives.
+Most fraud ML systems are trained on **confirmed fraud labels** — but in production, most transactions are unlabeled: not confirmed fraud, but not confirmed legitimate either. FraudShield includes an opt-in **Elkan-Noto-style Positive-Unlabeled (PU) Learning** path that treats unlabeled transactions as soft negatives weighted by confidence, alongside the default supervised model.
 
-> **Note on defaults:** PU learning is **opt-in** (`USE_PU_LEARNING=false` by default) — the standard supervised path runs unless enabled. The headline **AUC-ROC 0.94** comes from the supervised champion; the **AUC-PR 0.88** and false-positive improvements in §05 come from the PU path. Both are reported so the comparison is explicit.
+> **✅ Verified numbers (2026-11-30).** Every metric in this README was re-measured on fresh clones with `scripts/verify_metrics.py` (3 runs; the synthetic data varies slightly between runs, so ranges are shown). That check found and fixed a **train/test leak in the PU path**. With the leak removed, PU learning does **not** beat the supervised model on this data, so the supervised model stays the default (`USE_PU_LEARNING=false`). Details in [§05](#-05--results).
 
 Full MLOps loop automated: **PSI drift detection → challenger training → AUC comparison → promotion → health check → auto-rollback**. Clean architecture: Repository + Strategy + Observer patterns. SQLite → PostgreSQL / Kafka in prod — no code changes.
 
@@ -30,7 +38,7 @@ Full MLOps loop automated: **PSI drift detection → challenger training → AUC
 |---|---|---|---|
 | [Why It's Built This Way](#-01--why-its-built-this-way) | [PU Learning](#-04--elkan-noto-pu-learning) | [Drift Detection](#-10--psi-drift-detection) | [Production Readiness](#-13--production-readiness) |
 | [Setup](#-02--setup) | [Results](#-05--results) | [Full MLOps Loop](#-11--full-mlops-loop) | [Path to Production](#-14--path-to-production) |
-| [Quick Start](#-03--quick-start) | [Decision Thresholds](#-06--decision-thresholds) | [Auto-Rollback](#-12--auto-rollback) | [Known Limitations](#-15--known-limitations) |
+| [Quick Start](#-03--quick-start) | [Decision Thresholds](#-06--decision-thresholds) | [Auto-Rollback](#-12--auto-rollback) | [At bank scale *(concept)*](#-fraudshield-at-bank-scale-concept) · [Known Limitations](#-15--known-limitations) |
 | | [Feature Engineering](#-07--feature-engineering--21-features) | | |
 | | [API Reference](#-08--api-reference) | | |
 | | [Dashboard](#-09--dashboard-pages) | | |
@@ -42,7 +50,7 @@ Full MLOps loop automated: **PSI drift detection → challenger training → AUC
 | | Decision | Rationale |
 |---|---|---|
 | 🧩 **Architecture** | Repository + Strategy Pattern | Every infrastructure dependency is behind an interface. The scoring strategy (`RuleBasedStrategy` / `XGBoostStrategy`) is swappable at startup. The API doesn't know which one it's using — tests run without a model file, and production hot-reloads a new champion without restarting via `POST /v1/model/reload`. |
-| 🎓 **Training** | PU Learning over Supervised | Standard supervised training treats "not confirmed fraud" as legitimate. In practice a large share of actual fraud is never labelled — chargebacks arrive late, small amounts go unreported. Elkan-Noto assigns confidence-weighted soft labels to unlabeled data, recovering accuracy lost to sparse-label bias. Enabled via `USE_PU_LEARNING`. |
+| 🎓 **Training** | Supervised by default, PU learning opt-in | Supervised training treats "not confirmed fraud" as legitimate, while a share of real fraud is never labelled (late chargebacks, unreported small amounts). The opt-in PU path assigns confidence-weighted soft labels to unlabelled data. On this synthetic data it does **not** beat supervised once the evaluation is leak-free (see §05), so it stays off by default (`USE_PU_LEARNING`). |
 | 🎯 **Calibration** | Platt Scaling on XGBoost | XGBoost produces well-ranked outputs but poorly calibrated probabilities at extreme thresholds. The model is wrapped in `CalibratedClassifierCV` fitted on a held-out calibration set. The BLOCK threshold (0.85) must mean "85% probability of fraud" — uncalibrated raw scores cannot be interpreted this way. |
 | 📊 **Evaluation** | GroupShuffleSplit by user_id | Train/test split is done by `user_id` group, not randomly. Random splitting leaks entity-level features (velocity history, user averages) from train to test, producing optimistic evaluation. GroupShuffleSplit ensures a user's transactions appear only in train or test, never both. |
 | 🔁 **Idempotency** | Redis-Backed Deduplication | `Idempotency-Key` header deduplicates scoring requests in Redis with 24h TTL. Safe to retry on network failure — the same key always returns the same cached response. Prevents double-scoring on client retries, which would inflate velocity features. |
@@ -141,35 +149,43 @@ calibrated.fit(X_cal, y_cal)
 
 ## 📈 05 — Results
 
-### PU Learning vs Standard Supervised
+All numbers are on **synthetic data**, on held-out **test users** that no model saw during fitting, calibration or threshold selection. Each range covers 3 fresh runs of `seed_data.py` → `verify_metrics.py`.
 
-| Metric | Standard Supervised | PU Learning | Δ |
+```bash
+python scripts/seed_data.py
+python scripts/verify_metrics.py      # retrains both models, writes local_store/verified_metrics.json
+```
+
+### Supervised champion (default)
+
+| Metric | Value (3 runs) | Rollback floor | Status |
 |---|---|---|---|
-| AUC-ROC | 0.91 | **0.94** | 🟢 +0.03 |
-| AUC-PR | 0.82 | **0.88** | 🟢 +0.06 |
-| Precision @ BLOCK (0.85) | 0.87 | **0.91** | 🟢 +0.04 |
-| Recall @ REVIEW (0.50) | 0.81 | **0.87** | 🟢 +0.06 |
-| False Positive Rate | 13.2% | **9.1%** | 🟢 −4.1pp |
+| AUC-ROC | **0.919 – 0.929** | ≥ 0.70 | 🟢 `HEALTHY` |
+| AUC-PR | **0.836 – 0.848** | — | 🟢 |
+| Precision @ BLOCK (0.85) | **0.93 – 0.96** | ≥ 0.60 | 🟢 `HEALTHY` |
+| Recall @ BLOCK (0.85) | **0.53 – 0.58** | — | 🟡 the rest goes to REVIEW or is missed |
+| False-positive rate @ BLOCK | **0.4 – 0.9 %** | — | 🟢 |
+| Precision @ REVIEW (0.50) | **0.84 – 0.85** | — | 🟢 |
+| Recall @ REVIEW (0.50) | **0.77 – 0.79** | — | 🟡 |
 
-### Champion Model — Current Metrics
+### PU learning vs supervised (same test users)
 
-| Metric | Value | Threshold | Status |
+| Metric | Supervised | PU learning | |
 |---|---|---|---|
-| AUC-ROC | **0.94** | ≥ 0.70 (rollback floor) | 🟢 `HEALTHY` |
-| AUC-PR | **0.88** | — | 🟢 `HEALTHY` |
-| Precision @ BLOCK | **0.91** | ≥ 0.60 (rollback floor) | 🟢 `HEALTHY` |
-| Recall @ BLOCK | **0.72** | — | 🟡 `NOMINAL` |
-| Recall @ REVIEW | **0.87** | — | 🟢 `HEALTHY` |
-| F1 @ BLOCK | **0.80** | — | 🟡 `NOMINAL` |
-| Inference latency p99 | **< 50ms** | < 200ms SLA | 🟢 `HEALTHY` |
+| AUC-ROC | **0.919 – 0.927** | 0.912 – 0.916 | PU slightly worse |
+| AUC-PR | **0.844 – 0.847** | 0.826 – 0.832 | PU slightly worse |
+| Highest score on any test payment | 0.88 – 0.89 | 0.47 – 0.52 | PU never reaches BLOCK (0.85) |
 
-> \* Metrics from synthetic test set. Replace with real-world numbers once production labels accumulate via `/v1/labels`.
+> **What changed.** Earlier versions of this README reported PU at AUC-ROC 0.94 with a 4-point lower false-positive rate. That came from a leak: both PU models were fitted on **every** row, including the held-out labelled test rows, and then evaluated on those same rows (the leaky code reproduces 0.953). `pu_learning.py` now splits off test and calibration users before any fitting, and `tests/test_training_hygiene.py` fails if a test user reaches training. Other fixes from the same check:
+> - the training-time threshold is now chosen on the validation set, not the test set;
+> - training features are computed over each user's **full** history, as the live API does (they were computed over labelled rows only);
+> - `ml_pipeline/data/schema.py` is now committed (a `data/` rule in `.gitignore` had hidden it), and `multimethod` is pinned so `pandera` imports.
 
 ---
 
 ## 🎚 06 — Decision Thresholds
 
-Thresholds were selected from the **precision-recall curve** on the held-out test set — not chosen arbitrarily. The training-time selection maximises F1; the deployed BLOCK threshold targets precision ≥ 0.90 (customer experience) while REVIEW targets recall ≥ 0.85 (fraud capture).
+The deployed thresholds are configuration, not learned: **BLOCK at 0.85** targets high precision (customer experience) and **REVIEW at 0.50** targets fraud capture. On the verified runs BLOCK precision is 0.93–0.96 (meets a ≥ 0.90 target), while REVIEW recall is 0.77–0.79 (**below** a 0.85 target, so a lower REVIEW threshold would be needed to reach it). Separately, training picks the F1-maximising threshold on the **validation** set and reports it in the model metadata.
 
 **Fraud Probability → Decision Mapping**
 
@@ -295,20 +311,20 @@ curl -X POST http://localhost:8000/v1/transactions/score \
 Population Stability Index (PSI) compares the **last 7 days of transactions** against a 60-day baseline across 11 features. When max PSI exceeds 0.20, a retrain is automatically queued. PSI values are pushed to Prometheus so Grafana alert rules fire precisely.
 
 ```console
-# Inject Month-2 concept drift (shifts amount + velocity distributions)
+# Inject Month-2 concept drift, then re-run the PSI report (real output, 2026-11-30)
 $ python scripts/inject_drift.py
-
-# PSI report after drift injection
 $ python scripts/check_drift.py
 
-  amount_log      PSI: 0.34   RETRAIN_REQUIRED
-  velocity_1h     PSI: 0.28   RETRAIN_REQUIRED
-  hour_of_day     PSI: 0.07   STABLE
-  is_round_amount PSI: 0.04   STABLE
+  hour_of_day          0.0908   stable
+  velocity_1h          0.0557   stable
+  amount_log           0.0106   stable
+  ...                                      (11 features in total)
 
-  max_psi:        0.34  (threshold: 0.20)
-  recommendation: RETRAIN_REQUIRED
+  Overall PSI:    0.1417  (threshold: 0.2)      # max is amount_zscore_proxy
+  Recommendation: MONITOR
 ```
+
+> ⚠️ The built-in drift injection raises the maximum PSI to about **0.14 (MONITOR)**, not past the 0.20 retrain threshold: it mostly shifts features PSI does not monitor (device trust, IP history, amount ratio). Use `python scripts/retrain_loop.py --force true` to exercise the retrain path.
 
 | PSI Range | Status | Action |
 |---|---|---|
@@ -379,17 +395,19 @@ Every promotion saves the previous champion as `PREVIOUS`. The rollback script r
 | SLA breach rate (online) | > 5% requests > 200 ms | Latency regression |
 
 ```console
-# Validated against a deliberately degraded model (AUC 0.68)
+# Real output (2026-11-30) after promoting a deliberately degraded copy (AUC 0.68)
 $ python scripts/auto_rollback.py --dry-run
 
-  [OFFLINE] AUC-ROC:   0.68  <  0.70   FAIL
-  [OFFLINE] Precision: 0.71  ≥  0.60   PASS
+Champion : v_degraded  AUC 0.6800  Precision 0.7100
+Previous : v20261130_0739
 
-  Offline check FAILED. Previous champion available.
-  Rolling back to v1.0.0...
+Step 1/2  Offline metric check…
+   auc_roc=0.6800 < floor 0.7
+Step 2/2  Online metric check (last 30m)…
+  Prometheus unreachable — skipping online check
 
-Exit code: 2  (rollback triggered)
-Rollback completed in 1.8s
+DRY RUN — would roll back to v20261130_0739 but skipping actual promotion.
+# exit code 2 (rollback triggered)
 ```
 
 Exit codes: `0` = healthy, `2` = rollback triggered.
@@ -420,7 +438,7 @@ cd dashboard && npm test                      # frontend component tests (jsdom)
 locust -f tests/locustfile.py --host http://localhost:8000   # load test
 ```
 
-Test files: `test_api.py`, `test_scoring.py`, `test_repository.py`, `test_redis_features.py`, `test_scorer_properties.py`, `test_contract.py`.
+Test files: `test_api.py`, `test_scoring.py`, `test_repository.py`, `test_redis_features.py`, `test_scorer_properties.py`, `test_contract.py`, `test_training_hygiene.py`. All pass on a fresh clone (98 tests: 84 without Redis, plus 14 Redis tests).
 
 ---
 
@@ -483,9 +501,33 @@ One-line swaps in `main.py` — business logic never changes, only infrastructur
 
 ---
 
+## 🏦 FraudShield at bank scale *(concept)*
+
+> **Concept, not a result.** This repo runs as a single service on synthetic data. This section sketches how the same parts would be wired for a bank's real payment volume.
+
+<p align="center">
+  <img src="assets/fraudshield_at_scale.png" width="900" alt="Concept diagram: payments flow through a Kafka stream and online feature store into the scoring service; REVIEW cases go to analysts, labels feed a retrain loop with drift checks, shadow testing and automatic rollback">
+</p>
+
+| Part | At bank scale | Built today? |
+|---|---|---|
+| ⚡ **Hot path** | Payment gateway → Kafka (partitioned by card) → stream features (Flink + Redis) → scoring service → ALLOW / REVIEW / BLOCK | ✅ FastAPI scoring, Redis velocity, SHAP codes · ⬜ Kafka / Flink |
+| 🧑‍⚖️ **Analyst queue** | REVIEW cases worked by analysts; every override audited | ✅ Investigate page, risk-tier overrides with SCD-2 audit trail |
+| 🏷 **Label store** | Chargebacks arrive weeks later; labels joined back to the exact features used at decision time | ✅ `/v1/labels` · ⬜ point-in-time feature snapshots |
+| 🔁 **Retrain loop** | Drift (PSI) and label-driven retraining on **time-ordered** splits | ✅ PSI + retrain → compare → promote · ⬜ temporal splits |
+| 🧪 **Shadow & A/B** | Challenger scores live traffic in shadow before taking any decisions | ✅ A/B traffic split · ⬜ shadow mode |
+| 🛡 **Registry + rollback** | Promote only if better; roll back automatically on offline or online regressions | ✅ local registry, hot reload, auto-rollback |
+
+**The biggest lesson from verifying this repo applies at scale too:** a metric is only as good as its split. The PU result looked like a win until test users were kept out of training. At bank scale the same discipline means time-ordered splits, labels joined at decision time, and a check (like `test_training_hygiene.py`) that fails when held-out data leaks in.
+
+---
+
 ## ⚠️ 15 — Known Limitations
 
-- ⚠️ **Synthetic training data** — the model has not been validated on real-world production transactions. AUC-ROC 0.94 and precision 0.91 are optimistic estimates on synthetic data. Real-world performance will differ until enough labelled chargebacks accumulate via `/v1/labels`.
+- ⚠️ **PU learning is not better here** — with the leak fixed it scores slightly below the supervised model, and its calibrated scores stay below about 0.52, so with the deployed thresholds it would never BLOCK (and REVIEW behaviour varies between runs). Keep `USE_PU_LEARNING=false` unless the thresholds are re-tuned for it.
+- ⚠️ **Synthetic data varies between runs** — `seed_data.py` generates slightly different data each run (e.g. 306,322 vs 306,475 transactions), so metrics move by about ±0.005 AUC. The README reports ranges over 3 runs.
+
+- ⚠️ **Synthetic training data** — the model has not been validated on real-world production transactions. AUC-ROC 0.92–0.93 and BLOCK precision 0.93–0.96 are measured on synthetic data and are likely optimistic. Real-world performance will differ until enough labelled chargebacks accumulate via `/v1/labels`.
 - ⚠️ **Entity-grouped but not time-ordered splits** — the train/test split is grouped by `user_id` (closing entity leakage) but has no temporal boundary — no sort-then-cut on `created_at`, no `TimeSeriesSplit`. On the synthetic, roughly-stationary data this is nearly harmless, but on real data with evolving fraud, concept drift can leak across the boundary and inflate offline metrics. A temporal cutoff (train = past, test = future) should be layered on before real deployment.
 - ⚠️ **No hyperparameter search** — model hyperparameters (tree depth, learning rate, estimator count) are fixed sane defaults, not searched. Formal model selection (grid / random / Bayesian) isn't run; on real data the optimal settings shift with the true fraud rate and should be tuned, ideally inside the retrain loop.
 - ⚠️ **F1-based threshold selection vs asymmetric cost** — the training-time threshold maximises F1, which weights precision and recall equally. Fraud costs are asymmetric (a missed fraud costs more than a false decline), so the principled objective is F-beta (β > 1) or minimising expected cost directly, once real chargeback dollars are known. The deployed BLOCK/REVIEW thresholds already reflect the asymmetry; the selection objective does not yet.

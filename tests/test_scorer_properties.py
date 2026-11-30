@@ -22,30 +22,33 @@ from fraudshield_core.models import FeatureVector, Decision
 # A valid probability score (what the strategy returns)
 score_st = st.floats(min_value=0.0, max_value=1.0, allow_nan=False, allow_infinity=False)
 
-# A valid FeatureVector (all 21 features, all finite)
+# A valid FeatureVector (all 21 model features, all finite).
+# Field names follow FeatureVector.FEATURE_NAMES in fraudshield_core/models.py.
 feature_vector_st = st.builds(
     FeatureVector,
-    log_amount       = st.floats(0.0, 15.0,  allow_nan=False),
-    amount_ratio     = st.floats(0.01, 50.0, allow_nan=False),
-    amount_zscore    = st.floats(-5.0, 20.0, allow_nan=False),
-    is_round_amount  = st.sampled_from([0.0, 1.0]),
-    hour_of_day      = st.floats(0.0, 23.0,  allow_nan=False),
-    day_of_week      = st.floats(0.0, 6.0,   allow_nan=False),
-    is_weekend       = st.sampled_from([0.0, 1.0]),
-    is_night         = st.sampled_from([0.0, 1.0]),
-    velocity_1h      = st.floats(0.0, 500.0, allow_nan=False),
-    velocity_24h     = st.floats(0.0, 500.0, allow_nan=False),
-    velocity_7d      = st.floats(0.0, 500.0, allow_nan=False),
-    user_avg_amount  = st.floats(0.0, 1_000_000.0, allow_nan=False),
-    user_std_amount  = st.floats(0.0, 500_000.0,   allow_nan=False),
-    device_age_days  = st.floats(0.0, 3650.0, allow_nan=False),
-    is_new_device    = st.sampled_from([0.0, 1.0]),
-    is_known_ip      = st.sampled_from([0.0, 1.0]),
-    merchant_risk    = st.sampled_from([0.2, 0.5, 1.0]),
-    ip_risk          = st.sampled_from([0.0, 1.0]),
-    user_risk_tier   = st.floats(0.0, 1.0, allow_nan=False),
-    kyc_status       = st.floats(0.0, 1.0, allow_nan=False),
-    channel_risk     = st.floats(0.0, 1.0, allow_nan=False),
+    transaction_id             = st.just("txn_prop"),
+    user_id                    = st.just("u_prop"),
+    velocity_1h                = st.floats(0.0, 500.0, allow_nan=False),
+    velocity_6h                = st.floats(0.0, 500.0, allow_nan=False),
+    velocity_24h               = st.floats(0.0, 500.0, allow_nan=False),
+    amount_ratio               = st.floats(0.01, 50.0, allow_nan=False),
+    device_trust_score         = st.floats(0.0, 1.0, allow_nan=False),
+    ip_fraud_history           = st.sampled_from([0.0, 1.0]),
+    merchant_risk_score        = st.sampled_from([0.2, 0.5, 1.0]),
+    hour_of_day                = st.integers(0, 23),
+    day_of_week                = st.integers(0, 6),
+    is_new_device              = st.sampled_from([0, 1]),
+    is_late_night              = st.sampled_from([0, 1]),
+    is_new_user                = st.sampled_from([0, 1]),
+    amount_zscore              = st.floats(-5.0, 20.0, allow_nan=False),
+    geo_mismatch               = st.sampled_from([0, 1]),
+    log_amount                 = st.floats(0.0, 15.0, allow_nan=False),
+    is_round_amount            = st.sampled_from([0, 1]),
+    is_weekend                 = st.sampled_from([0, 1]),
+    merchant_tenure_days       = st.integers(0, 3650),
+    hours_since_profile_update = st.floats(0.0, 10_000.0, allow_nan=False),
+    time_since_last_txn_secs   = st.floats(0.0, 10_000_000.0, allow_nan=False),
+    channel_risk               = st.floats(0.0, 1.0, allow_nan=False),
 )
 
 
@@ -137,8 +140,11 @@ class TestRuleBasedInvariants:
         result = strategy.score(fv)
 
         assert isinstance(result["reason_codes"], list)
-        for code in result["reason_codes"]:
-            assert isinstance(code, str)
+        for rc in result["reason_codes"]:
+            # Reason codes are {"code": str, "contribution": float} (see rule_based.py)
+            assert isinstance(rc, dict)
+            assert isinstance(rc["code"], str) and rc["code"]
+            assert isinstance(rc["contribution"], (int, float)) and math.isfinite(rc["contribution"])
 
     @given(fv=feature_vector_st)
     @settings(max_examples=100)
@@ -151,9 +157,9 @@ class TestRuleBasedInvariants:
         import dataclasses
         fv_worst = dataclasses.replace(
             fv,
-            ip_risk=1.0,
-            merchant_risk=1.0,
-            is_new_device=1.0,
+            ip_fraud_history=1.0,
+            merchant_risk_score=1.0,
+            is_new_device=1,
             velocity_1h=50.0,
         )
         strategy = RuleBasedStrategy()
@@ -174,6 +180,7 @@ class TestEdgeCases:
         from fraud_api.scoring.strategies.rule_based import RuleBasedStrategy
 
         fv = FeatureVector(
+            transaction_id="txn_zero", user_id="u_zero",
             **{field: 0.0 for field in FeatureVector.FEATURE_NAMES}
         )
         strategy = RuleBasedStrategy()
@@ -185,27 +192,15 @@ class TestEdgeCases:
         from fraud_api.scoring.strategies.rule_based import RuleBasedStrategy
 
         fv = FeatureVector(
-            log_amount=math.log1p(10_000_000),
-            amount_ratio=1000.0,
-            amount_zscore=100.0,
-            is_round_amount=1.0,
-            hour_of_day=3.0,
-            day_of_week=6.0,
-            is_weekend=1.0,
-            is_night=1.0,
-            velocity_1h=999.0,
-            velocity_24h=999.0,
-            velocity_7d=999.0,
-            user_avg_amount=0.0,
-            user_std_amount=0.0,
-            device_age_days=0.0,
-            is_new_device=1.0,
-            is_known_ip=0.0,
-            merchant_risk=1.0,
-            ip_risk=1.0,
-            user_risk_tier=1.0,
-            kyc_status=1.0,
-            channel_risk=1.0,
+            transaction_id="txn_max", user_id="u_max",
+            velocity_1h=999.0, velocity_6h=999.0, velocity_24h=999.0,
+            amount_ratio=1000.0, device_trust_score=0.0, ip_fraud_history=1.0,
+            merchant_risk_score=1.0, hour_of_day=3, day_of_week=6,
+            is_new_device=1, is_late_night=1, is_new_user=1,
+            amount_zscore=100.0, geo_mismatch=1,
+            log_amount=math.log1p(10_000_000), is_round_amount=1, is_weekend=1,
+            merchant_tenure_days=0, hours_since_profile_update=0.0,
+            time_since_last_txn_secs=0.0, channel_risk=1.0,
         )
         strategy = RuleBasedStrategy()
         result   = strategy.score(fv)

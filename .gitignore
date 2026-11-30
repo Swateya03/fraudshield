@@ -13,7 +13,10 @@ local_store/fraud.db*
 local_store/test_api.db
 local_store/mlruns/
 local_store/model_registry/
-data/
+/data/
+.hypothesis/
+rollback_result.json
+retrain_result.json
 *.pkl
 .env
 notebooks/.ipynb_checkpoints/
@@ -35,3 +38,4 @@ architecture-diagram.svg
 .vscode/launch.json
 .vscode/*.code-workspace
 .vscode/tasks.json
+dump.rdb

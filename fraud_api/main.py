@@ -220,10 +220,23 @@ def _token_rate_key(request: Request) -> str:
 
 limiter = Limiter(key_func=_token_rate_key, default_limits=["300/minute"])
 
+# Error responses every endpoint can return. Declared once so the OpenAPI spec
+# matches real behaviour (checked by tests/test_contract.py with schemathesis).
+_ERROR_BODY = {"application/json": {"schema": {"type": "object", "properties": {"detail": {}}}}}
+_COMMON_ERRORS = {
+    400: {"description": "Bad request", "content": _ERROR_BODY},
+    401: {"description": "Missing or invalid Bearer token", "content": _ERROR_BODY},
+    404: {"description": "Not found", "content": _ERROR_BODY},
+    409: {"description": "Conflict (e.g. a retrain is already running)", "content": _ERROR_BODY},
+    429: {"description": "Rate limit exceeded", "content": _ERROR_BODY},
+    503: {"description": "A dependency (DB / Redis / model) is not ready", "content": _ERROR_BODY},
+}
+
 app = FastAPI(
     title       = "FraudShield API",
     description = "Real-time CNP fraud detection",
     version     = "1.0.0",
+    responses   = _COMMON_ERRORS,
 )
 
 _API_VERSION = "1.1.0"
@@ -1377,7 +1390,9 @@ async def update_risk_tier(
     return {"user_id": user_id, "risk_tier": new_tier, "updated": True}
 
 
-@app.get("/v1/drift/report")
+@app.get("/v1/drift/report", responses={422: {
+    "description": "Invalid parameters, or not enough data for drift detection (code DRIFT_ERROR)",
+    "content": _ERROR_BODY}})
 async def drift_report(
     background_tasks: BackgroundTasks,
     authorization: Optional[str] = Header(None, alias="Authorization"),

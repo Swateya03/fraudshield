@@ -121,14 +121,17 @@ def train(X: pd.DataFrame, y: pd.Series,
         legit_scores = y_prob[y_test == 0]
         ks_stat = float(ks_2samp(fraud_scores, legit_scores).statistic) if len(fraud_scores) > 0 and len(legit_scores) > 0 else 0.0
 
-        # Find threshold that maximises F1
-        precisions, recalls, thresholds = precision_recall_curve(y_test, y_prob)
-        f1_scores  = 2 * (precisions * recalls) / (precisions + recalls + 1e-8)
+        # Find the threshold that maximises F1 on the VALIDATION set, then report
+        # precision/recall/F1 at that threshold on the untouched test set.
+        # (Choosing it on the test set would make the test metrics optimistic.)
+        y_prob_val = calibrated.predict_proba(X_val)[:, 1]
+        precisions, recalls, thresholds = precision_recall_curve(y_val, y_prob_val)
+        f1_scores  = 2 * (precisions[:-1] * recalls[:-1]) / (precisions[:-1] + recalls[:-1] + 1e-8)
         best_idx   = f1_scores.argmax()
         threshold  = float(thresholds[best_idx])
 
         if threshold >= 0.90:
-            threshold = float(np.percentile(y_prob[y_test == 1], 15))
+            threshold = float(np.percentile(y_prob_val[y_val == 1], 15))
             threshold = round(max(0.30, min(threshold, 0.89)), 4)
             print(f"  [threshold] PR fallback applied -> {threshold:.4f}")
 

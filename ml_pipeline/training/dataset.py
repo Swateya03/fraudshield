@@ -141,49 +141,32 @@ _BASE_SQL = """
 def build_training_dataset(from_date: datetime = None,
                             to_date:   datetime = None) -> Tuple[pd.DataFrame, pd.Series, np.ndarray]:
     """
-    Builds feature matrix X, label vector y, and user groups for GroupShuffleSplit.
-    Point-in-time correct features (no temporal leakage).
+    Builds feature matrix X, label vector y, and user groups for GroupShuffleSplit,
+    for the LABELLED transactions only.
+
+    Features are computed over the user's FULL transaction history (labelled and
+    unlabelled), then the labelled rows are kept. The online API counts every
+    transaction in Redis, so computing velocity/amount features over labelled
+    rows only (as earlier versions did) gave the model different feature values
+    in training than in serving.
     """
-    engine = get_engine()
-    if to_date   is None: to_date   = datetime.utcnow()
-    if from_date is None: from_date = to_date - timedelta(days=90)
-
-    query = text(_BASE_SQL + """,
-        fl.is_fraud
-    FROM transactions t
-    JOIN fraud_labels fl ON fl.transaction_id = t.id
-    LEFT JOIN devices d  ON d.id = t.device_id
-    LEFT JOIN users u    ON u.id = t.user_id
-    LEFT JOIN merchants m ON m.id = t.merchant_id
-    WHERE t.created_at BETWEEN :from_date AND :to_date
-    ORDER BY t.created_at
-    """)
-
-    with engine.connect() as conn:
-        df = pd.read_sql(query, conn, params={
-            "from_date": from_date.isoformat(),
-            "to_date":   to_date.isoformat(),
-        })
-
-    if df.empty:
+    X, y_partial, groups, is_labeled = build_full_dataset(from_date, to_date, quiet=True)
+    if not is_labeled.any():
         raise ValueError("No labeled training data found. Run seed_data.py first.")
+    X = X[is_labeled].reset_index(drop=True)
+    y = y_partial[is_labeled].reset_index(drop=True)
+    groups = groups[is_labeled]
 
-    df = _compute_features(df)
-
-    feature_cols = FeatureVector.FEATURE_NAMES
-    X = df[feature_cols].fillna(0).astype(float)
-    y = df["is_fraud"].astype(int)
-    groups = df["user_id"].values
-
-    print(f"  Dataset: {len(df):,} rows | "
+    print(f"  Dataset: {len(X):,} rows | "
           f"Fraud: {y.sum():,} ({y.mean()*100:.1f}%) | "
-          f"Features: {len(feature_cols)}")
+          f"Features: {X.shape[1]} (computed over full history)")
 
     return X, y, groups
 
 
 def build_full_dataset(from_date: datetime = None,
-                       to_date:   datetime = None) -> Tuple[pd.DataFrame, pd.Series, np.ndarray, np.ndarray]:
+                       to_date:   datetime = None,
+                       quiet:     bool = False) -> Tuple[pd.DataFrame, pd.Series, np.ndarray, np.ndarray]:
     """
     Returns all transactions (labeled + unlabeled) for PU Learning.
     Returns (X, y_partial, groups, is_labeled).
@@ -224,8 +207,9 @@ def build_full_dataset(from_date: datetime = None,
     groups     = df["user_id"].values
     is_labeled = df["is_labeled"].astype(bool).values
 
-    print(f"  Full dataset: {len(df):,} rows | "
-          f"Labeled: {is_labeled.sum():,} ({is_labeled.mean()*100:.1f}%) | "
-          f"Features: {len(feature_cols)}")
+    if not quiet:
+        print(f"  Full dataset: {len(df):,} rows | "
+              f"Labeled: {is_labeled.sum():,} ({is_labeled.mean()*100:.1f}%) | "
+              f"Features: {len(feature_cols)}")
 
     return X, y_partial, groups, is_labeled

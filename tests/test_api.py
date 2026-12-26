@@ -8,23 +8,19 @@ Uses real SQLite + InMemory strategy (no model file needed).
 import os
 import pytest
 from fastapi.testclient import TestClient
-from pathlib import Path
 
-_TEST_DB = Path(__file__).resolve().parent.parent / "local_store" / "test_api.db"
 
 
 @pytest.fixture(scope="module")
 def client():
-    """Create test client with rule-based strategy (no model file needed)."""
-    from fraudshield_core.config import config
+    """Create test client with rule-based strategy (no model file needed).
 
-    # Clean up any leftover test DB from a previous run
-    if _TEST_DB.exists():
-        os.remove(_TEST_DB)
+    The database is the isolated per-session one set up in tests/conftest.py.
+    """
+    from fraudshield_core.config import config
 
     _overrides = {
         "API_TOKEN":              "test_token_123",
-        "DB_URL":                 f"sqlite:///{_TEST_DB.as_posix()}",
         # Lower than production (0.85/0.50) so rule-based scores reliably hit BLOCK in CI
         "FRAUD_THRESHOLD":        0.50,
         "REVIEW_THRESHOLD":       0.20,
@@ -38,36 +34,15 @@ def client():
     _orig_env_token = os.environ.get("API_TOKEN")
     os.environ["API_TOKEN"] = "test_token_123"
 
-    # Ensure parent directory exists — local_store/ is gitignored
-    _TEST_DB.parent.mkdir(parents=True, exist_ok=True)
-
-    # Recreate engine with test DB URL
-    from fraudshield_core import db as db_module
-    from sqlalchemy import create_engine
-    test_engine = create_engine(
-        config.DB_URL,
-        connect_args={"check_same_thread": False},
-        echo=False,
-        pool_pre_ping=True,
-    )
-    db_module.engine = test_engine
-    db_module.metadata.create_all(test_engine)
-
     from fraud_api.main import app
     yield TestClient(app)
 
-    test_engine.dispose()
     for k, v in originals.items():
         setattr(config, k, v)
     if _orig_env_token is None:
         os.environ.pop("API_TOKEN", None)
     else:
         os.environ["API_TOKEN"] = _orig_env_token
-    try:
-        if _TEST_DB.exists():
-            os.remove(_TEST_DB)
-    except PermissionError:
-        pass
 
 
 HEADERS = {
@@ -441,3 +416,24 @@ class TestHealthProbes:
         data = resp.json()
         assert "history" in data
         assert isinstance(data["history"], list)
+
+class TestContractRegressions:
+    """Bugs found by the schemathesis contract tests (tests/test_contract.py)."""
+
+    def test_reload_without_champion_is_409_not_500(self, client):
+        # The per-session model registry from conftest.py is empty: nothing to reload is a client-visible
+        # state, not a server error.
+        resp = client.post("/v1/model/reload", headers=HEADERS)
+        assert resp.status_code == 409
+        assert resp.json()["detail"]["error"]["code"] == "NO_CHAMPION"
+
+    @pytest.mark.parametrize("limit", [0, -1, -3499608121542544795955341690752139949])
+    def test_list_transactions_rejects_non_positive_limit(self, client, limit):
+        # A huge negative limit used to reach SQLite and raise OverflowError (HTTP 500).
+        resp = client.get("/v1/transactions", params={"limit": limit}, headers=HEADERS)
+        assert resp.status_code == 422
+
+    def test_list_transactions_caps_large_limit(self, client):
+        resp = client.get("/v1/transactions", params={"limit": 10_000}, headers=HEADERS)
+        assert resp.status_code == 200
+        assert resp.json()["count"] <= 500

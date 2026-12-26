@@ -2,7 +2,7 @@
 
 Real-time card-not-present fraud detection, with an automated drift, retrain, promote and rollback loop.
 
-XGBoost + Platt calibration · 21 features · SHAP reason codes · PSI drift detection · auto-rollback · 98 tests · synthetic data
+XGBoost + Platt calibration · 21 features · SHAP reason codes · PSI drift detection · auto-rollback · 103 tests · synthetic data
 
 ## Summary
 
@@ -25,7 +25,7 @@ The video follows one real fraud burst from the synthetic dataset (customer <cod
 
 ## Contents
 
-[Questions](#questions) · [Design decisions](#design-decisions) · [Setup](#setup) · [Quick start](#quick-start) · [PU learning](#pu-learning-elkan-and-noto) · [Results](#results) · [Thresholds](#decision-thresholds) · [Features](#features-21) · [API](#api-reference) · [Dashboard](#dashboard-pages) · [Drift](#psi-drift-detection) · [MLOps loop](#mlops-loop) · [Auto-rollback](#auto-rollback) · [Metrics](#prometheus-metrics) · [Tests](#running-tests) · [Config](#key-configuration-env) · [Production features](#production-features) · [Path to production](#path-to-production) · [Scaling the design](#scaling-the-design-concept) · [Limitations](#known-limitations)
+[Questions](#questions) · [Design decisions](#design-decisions) · [Setup](#setup) · [Quick start](#quick-start) · [PU learning](#pu-learning-elkan-and-noto) · [Results](#results) · [Thresholds](#decision-thresholds) · [Features](#features-21) · [API](#api-reference) · [Dashboard](#dashboard-pages) · [Drift](#psi-drift-detection) · [MLOps loop](#mlops-loop) · [Auto-rollback](#auto-rollback) · [Metrics](#prometheus-metrics) · [Tests](#running-tests) · [Config](#key-configuration-env) · [Production features](#production-features) · [Path to production](#path-to-production) · [Scaling the design](#scaling-the-design-concept) · [Limitations](#known-limitations) · [Licence](#licence)
 
 ## Questions
 
@@ -444,7 +444,7 @@ cd dashboard && npm test                      # frontend component tests (jsdom)
 locust -f tests/locustfile.py --host http://localhost:8000   # load test
 ```
 
-Test files: `test_api.py`, `test_scoring.py`, `test_repository.py`, `test_redis_features.py`, `test_scorer_properties.py`, `test_contract.py`, `test_training_hygiene.py`. All pass on a fresh clone (98 tests: 84 without Redis, plus 14 Redis tests).
+Test files: `test_api.py`, `test_scoring.py`, `test_repository.py`, `test_redis_features.py`, `test_scorer_properties.py`, `test_contract.py`, `test_training_hygiene.py`. All pass on a fresh clone with no seeding (103 tests: 89 without Redis, plus 14 Redis tests that are skipped when Redis is not running). `tests/conftest.py` gives each test session its own temporary SQLite database, model registry and MLflow store, and points Redis at logical database 15 (`TEST_REDIS_URL` to change it), which it clears before and after the run, so tests never touch `local_store/` or your development Redis data.
 
 ## Key configuration (`.env`)
 
@@ -544,3 +544,7 @@ Two design choices follow from the results above:
 - **Static FX rates.** currency normalisation uses fixed exchange rates (`FX_USD`, `FX_EUR` env vars). Stale rates introduce a systematic amount bias in INR-normalised features, particularly `amount_zscore`.
 - **Cold-start users.** new users have no velocity history (`velocity_*` = 0). The model falls back to merchant/channel/IP signals. Scores for first-time users are less reliable and tend toward the prior.
 - **PSI detects feature drift, not label drift.** recall and precision degradation require human monitoring of analyst-labelled transactions. PSI can be stable while the model's discrimination deteriorates if fraud patterns change without distribution shift (concept drift with `P(x)` held fixed).
+
+## Licence
+
+The code and documentation are under the [Apache License 2.0](LICENSE).

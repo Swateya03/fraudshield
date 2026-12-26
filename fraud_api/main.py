@@ -24,7 +24,7 @@ from dataclasses import asdict
 
 import os
 
-from fastapi import FastAPI, Request, HTTPException, Header, BackgroundTasks
+from fastapi import FastAPI, Request, HTTPException, Header, BackgroundTasks, Query
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.wsgi import WSGIMiddleware
@@ -289,13 +289,18 @@ def _serialize_model_metadata(m):
     return d
 
 
+NO_CHAMPION_MSG = "no champion model in the registry"
+
+
 def _load_current_champion() -> tuple:
     """Load the current champion from registry and hot-swap the scorer. Returns (success, version_or_error)."""
     global _serving_version
     try:
         new_strategy = XGBoostStrategy()
         if not new_strategy.is_ready():
-            return False, "model file not found or failed to load"
+            if not os.path.exists(os.path.join(new_strategy._model_path, "model.pkl")):
+                return False, NO_CHAMPION_MSG
+            return False, "champion model file failed to load"
         scorer.set_strategy(new_strategy)
         _, meta = _model_registry.load("current")
         _serving_version = meta.version
@@ -309,7 +314,7 @@ def _load_current_champion() -> tuple:
                 pass
         return True, meta.version
     except FileNotFoundError:
-        return False, "no champion in registry"
+        return False, NO_CHAMPION_MSG
     except Exception as e:
         return False, str(e)
 
@@ -788,13 +793,20 @@ async def model_feature_importances(
     return await asyncio.to_thread(_get_importances)
 
 
-@app.post("/v1/model/reload")
+@app.post("/v1/model/reload", responses={409: {
+    "description": "No champion model in the registry yet (run scripts/train_model.py first)"}})
 async def reload_model(
     authorization: Optional[str] = Header(None, alias="Authorization"),
 ):
     """Force-reload the current champion from the registry without restarting the process."""
     _authenticate(authorization)
     ok, msg = await asyncio.to_thread(_load_current_champion)
+    if not ok and msg == NO_CHAMPION_MSG:
+        # Nothing to reload is a state the client can act on, not a server fault.
+        raise HTTPException(
+            status_code=409,
+            detail={"error": {"code": "NO_CHAMPION", "message": msg}},
+        )
     if not ok:
         raise HTTPException(
             status_code=500,
@@ -1165,7 +1177,7 @@ async def score_and_explain(
 @app.get("/v1/transactions", response_model=TransactionListResponse)
 async def list_transactions(
     request:       Request,
-    limit:         int = 20,
+    limit:         int = Query(20, ge=1),   # values above 500 are capped in _query_transactions
     order:         str = "desc",
     user_id:       Optional[str] = None,
     decision:      Optional[str] = None,

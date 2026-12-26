@@ -10,7 +10,6 @@ pydantic==2.10.6          # 2.6.x pydantic-core often lacks cp313 wheels (needs 
 sqlalchemy==2.0.36        # 2.0.29 breaks on Python 3.13 (TypingOnly / __static_attributes__)
 aiosqlite==0.20.0          # async SQLite driver
 psycopg2-binary==2.9.10    # PostgreSQL driver (2.9.10+ has cp313 wheels on Windows)
-alembic==1.13.1            # database migrations
 
 # ─── Redis ───────────────────────────────────
 redis==5.0.3

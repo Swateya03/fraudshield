@@ -44,7 +44,7 @@ ignore_missing_imports = true
 no_strict_optional     = true
 warn_unused_ignores    = true
 warn_redundant_casts   = true
-exclude                = ["alembic/", "local_store/"]
+exclude                = ["local_store/"]
 
 [[tool.mypy.overrides]]
 module = ["xgboost.*", "shap.*", "mlflow.*", "evidently.*", "pandera.*", "locust.*"]
@@ -63,7 +63,7 @@ filterwarnings = [
 # ── Coverage ──────────────────────────────────────────────────────────────────
 [tool.coverage.run]
 source = ["fraud_api", "fraudshield_core"]
-omit   = ["*/tests/*", "alembic/*"]
+omit   = ["*/tests/*"]
 
 [tool.coverage.report]
 exclude_lines = [

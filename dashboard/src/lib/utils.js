@@ -32,16 +32,35 @@ export function fmtDateTime(iso) {
   return `${fmtDate(iso)} ${fmtTime(iso)}`
 }
 
+const KNOWN_DECISIONS = ['allow', 'review', 'block']
+
+// Case- and whitespace-insensitive. Anything else (missing, misspelt, a new API value) is 'unknown',
+// never 'allow': an unrecognised decision must not look like an approved transaction.
+export function normalizeDecision(decision) {
+  const d = typeof decision === 'string' ? decision.trim().toLowerCase() : ''
+  return KNOWN_DECISIONS.includes(d) ? d : 'unknown'
+}
+
+export function decisionLabel(decision) {
+  return normalizeDecision(decision).toUpperCase()
+}
+
 export function decisionClass(decision) {
-  if (decision === 'block')  return 'badge-block'
-  if (decision === 'review') return 'badge-review'
-  return 'badge-allow'
+  return {
+    block:   'badge-block',
+    review:  'badge-review',
+    allow:   'badge-allow',
+    unknown: 'badge-unknown',
+  }[normalizeDecision(decision)]
 }
 
 export function decisionColor(decision) {
-  if (decision === 'block')  return '#d84040'
-  if (decision === 'review') return '#c47f12'
-  return '#0d9e75'
+  return {
+    block:   '#d84040',
+    review:  '#c47f12',
+    allow:   '#0d9e75',
+    unknown: '#64748b',   // neutral slate
+  }[normalizeDecision(decision)]
 }
 
 export function scoreColor(score) {

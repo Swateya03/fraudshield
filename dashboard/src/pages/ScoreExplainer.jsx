@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Zap, Send } from 'lucide-react'
 import { scoreAndExplain } from '../api/client'
-import { fmtAmount, scoreColor, decisionClass } from '../lib/utils'
+import { fmtAmount, scoreColor, decisionClass, decisionLabel } from '../lib/utils'
 
 const PRESETS = [
   {
@@ -190,7 +190,7 @@ export default function ScoreExplainer() {
                   />
                 </div>
                 <span className={decisionClass(result.decision)}>
-                  {result.decision?.toUpperCase()}
+                  {decisionLabel(result.decision)}
                 </span>
                 <div className="text-xs text-slate-500">
                   Scored in {result.latency_ms}ms · {result.model_version}

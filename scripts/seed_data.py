@@ -14,7 +14,6 @@ Usage:
 import json
 import shutil
 import sys
-import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -76,7 +75,9 @@ def _truncate_all_tables() -> None:
     console.print("[dim]Truncated all tables[/dim]")
 
 
-def seed():
+def seed(base_seed: int | None = None):
+    """base_seed=None keeps the original fixed generator seeds (99, 42, 43, 44, 45) and random IDs.
+    With a base seed, every generator seed and every ID is derived from it, so the run can be redone."""
     console.print("\n[bold cyan]FraudShield — Seed Data[/bold cyan]\n")
 
     _wipe_old_data()
@@ -89,11 +90,14 @@ def seed():
     from sqlalchemy import insert
     from ml_pipeline.data.simulator import (
         generate_users, generate_devices, generate_transactions,
-        generate_labels, MERCHANTS, validate,
+        generate_labels, MERCHANTS, validate, set_id_seed, _new_uuid,
     )
+    seeds = (dict(merchants=99, users=42, devices=43, transactions=44, labels=45) if base_seed is None else
+             {k: base_seed * 10 + i for i, k in enumerate(("merchants", "users", "devices", "transactions", "labels", "ids"))})
+    set_id_seed(seeds.get("ids"))
 
     import random
-    rng = random.Random(99)
+    rng = random.Random(seeds["merchants"])
 
     # 1. Create tables
     console.print("[dim]Creating tables...[/dim]")
@@ -118,7 +122,7 @@ def seed():
 
     # 3. Generate users
     console.print("[dim]Generating users...[/dim]")
-    users = generate_users(2000)
+    users = generate_users(2000, seed=seeds["users"])
     with engine.begin() as conn:
         for u in track(users, description="Inserting users"):
             conn.execute(insert(users_table).prefix_with("OR IGNORE").values(
@@ -133,7 +137,7 @@ def seed():
                 updated_at = datetime.fromisoformat(u["updated_at"]),
             ))
             conn.execute(insert(user_risk_history_table).prefix_with("OR IGNORE").values(
-                id            = str(uuid.uuid4()),
+                id            = str(_new_uuid()),
                 user_id       = u["id"],
                 risk_tier     = u["risk_tier"],
                 valid_from    = datetime.fromisoformat(u["created_at"]),
@@ -148,7 +152,7 @@ def seed():
                 escalation_date = created + timedelta(days=rng.randint(14, 90))
                 new_tier = rng.choice(["medium", "high"])
                 conn.execute(insert(user_risk_history_table).prefix_with("OR IGNORE").values(
-                    id            = str(uuid.uuid4()),
+                    id            = str(_new_uuid()),
                     user_id       = u["id"],
                     risk_tier     = new_tier,
                     valid_from    = escalation_date,
@@ -159,7 +163,7 @@ def seed():
 
     # 4. Generate devices
     console.print("[dim]Generating devices...[/dim]")
-    devices = generate_devices(users)
+    devices = generate_devices(users, seed=seeds["devices"])
     with engine.begin() as conn:
         for d in track(devices, description="Inserting devices"):
             conn.execute(insert(devices_table).prefix_with("OR IGNORE").values(
@@ -175,7 +179,7 @@ def seed():
 
     # 5. Generate transactions (labels are separate now)
     console.print("[dim]Generating 90 days of transactions...[/dim]")
-    transactions = generate_transactions(users, devices, n_days=90)
+    transactions = generate_transactions(users, devices, n_days=90, seed=seeds["transactions"])
     with engine.begin() as conn:
         for txn in track(transactions, description="Inserting transactions"):
             conn.execute(insert(transactions_table).prefix_with("OR IGNORE").values(
@@ -194,7 +198,7 @@ def seed():
     # 6. Generate labels (sparse, with noise)
     console.print("[dim]Generating sparse labels...[/dim]")
     user_avg_amounts = {u["id"]: u.get("_avg_amount", 500.0) for u in users}
-    labels = generate_labels(transactions, user_avg_amounts)
+    labels = generate_labels(transactions, user_avg_amounts, seed=seeds["labels"])
     with engine.begin() as conn:
         for lbl in track(labels, description="Inserting labels"):
             conn.execute(insert(fraud_labels_table).prefix_with("OR IGNORE").values(
@@ -216,6 +220,8 @@ def seed():
     meta_dir.mkdir(parents=True, exist_ok=True)
     meta = {
         "generated_at":   datetime.utcnow().isoformat(),
+        "base_seed":      base_seed,
+        "seeds":          seeds,
         "n_users":        len(users),
         "n_merchants":    len(MERCHANTS),
         "n_devices":      len(devices),
@@ -242,4 +248,8 @@ def seed():
 
 
 if __name__ == "__main__":
-    seed()
+    import argparse
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else None)
+    ap.add_argument("--seed", type=int, default=None,
+                    help="derive all generator seeds and IDs from this number (default: original fixed seeds, random IDs)")
+    seed(ap.parse_args().seed)

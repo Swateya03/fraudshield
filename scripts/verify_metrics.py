@@ -81,7 +81,7 @@ def main():
         "thresholds": {"block": BLOCK, "review": REVIEW},
         "note": "synthetic data; test users never used for fitting, calibration or threshold choice",
     }
-    out = Path("local_store/verified_metrics.json")
+    out = Path(sys.argv[sys.argv.index("--output") + 1]) if "--output" in sys.argv else Path("local_store/verified_metrics.json")
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(res, indent=2))
     print(json.dumps(res, indent=2))

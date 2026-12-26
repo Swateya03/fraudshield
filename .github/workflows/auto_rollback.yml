@@ -20,7 +20,7 @@ on:
 
 env:
   MODEL_REGISTRY_PATH: local_store/model_registry
-  MLFLOW_TRACKING_URI: local_store/mlruns
+  MLFLOW_TRACKING_URI: sqlite:///local_store/mlflow.db
   DB_URL: "sqlite:///local_store/fraud.db"
   REDIS_URL: "redis://localhost:6379"
   API_TOKEN: "ci_token"

@@ -20,7 +20,7 @@ _TEST_ROOT = Path(tempfile.mkdtemp(prefix="fraudshield-tests-"))
 os.environ["DB_URL"] = f"sqlite:///{(_TEST_ROOT / 'test.db').as_posix()}"
 os.environ["MODEL_REGISTRY_PATH"] = str(_TEST_ROOT / "model_registry")
 (_TEST_ROOT / "model_registry").mkdir()
-os.environ["MLFLOW_TRACKING_URI"] = str(_TEST_ROOT / "mlruns")
+os.environ["MLFLOW_TRACKING_URI"] = f"sqlite:///{(_TEST_ROOT / 'mlflow.db').as_posix()}"
 os.environ["REDIS_URL"] = os.environ.get("TEST_REDIS_URL", "redis://localhost:6379/15")
 
 from fraudshield_core import config as _config  # noqa: E402

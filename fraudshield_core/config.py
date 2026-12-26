@@ -41,6 +41,8 @@ def _resolve_data_path(p: str) -> str:
     p = p.strip()
     if p.startswith("http://") or p.startswith("https://"):
         return p
+    if p.startswith("sqlite:///"):
+        return _resolve_sqlite_url(p)
     path = Path(p)
     if path.is_absolute():
         return str(path)
@@ -79,7 +81,7 @@ class Config:
     FEATURE_STORE_BACKEND: str = os.getenv("FEATURE_STORE_BACKEND", "redis")
 
     # ── MLflow ────────────────────────────────
-    MLFLOW_TRACKING_URI: str   = _resolve_data_path(os.getenv("MLFLOW_TRACKING_URI", "local_store/mlruns"))
+    MLFLOW_TRACKING_URI: str   = _resolve_data_path(os.getenv("MLFLOW_TRACKING_URI", "sqlite:///local_store/mlflow.db"))
 
     # ── Training ───────────────────────────────
     USE_PU_LEARNING: bool  = os.getenv("USE_PU_LEARNING", "false").lower() == "true"

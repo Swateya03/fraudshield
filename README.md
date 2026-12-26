@@ -467,7 +467,7 @@ Test files: `test_api.py`, `test_scoring.py`, `test_repository.py`, `test_redis_
 | `PSI_THRESHOLD` | `0.20` | PSI above this = RETRAIN_REQUIRED |
 | `DRIFT_CHECK_WINDOW_DAYS` | `7` | Recency window for PSI |
 | `MODEL_REGISTRY_PATH` | `local_store/model_registry` | Where versioned models live |
-| `MLFLOW_TRACKING_URI` | `local_store/mlruns` | MLflow experiment tracking |
+| `MLFLOW_TRACKING_URI` | `sqlite:///local_store/mlflow.db` | MLflow experiment tracking. MLflow 3 no longer accepts the old file store (`local_store/mlruns`); to keep old runs, use `mlflow migrate-filestore` |
 | `USE_PU_LEARNING` | `false` | PU Learning for training with unlabeled negatives (opt-in) |
 
 </details>

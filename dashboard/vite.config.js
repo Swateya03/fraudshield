@@ -28,6 +28,7 @@ export default defineConfig({
     },
   },
   test: {
+    globals: true,          // needed by @testing-library/jest-dom (global expect) and RTL auto-cleanup
     environment: 'jsdom',
     setupFiles: ['./src/test/setup.js'],
     include: ['src/**/*.test.{js,jsx,ts,tsx}'],

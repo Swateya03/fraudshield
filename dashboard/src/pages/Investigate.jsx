@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react'
 import { Briefcase, Search, AlertTriangle, CheckCircle, History } from 'lucide-react'
 import { getTransactions, getUser, getUserHistory, updateRiskTier, explainTransaction } from '../api/client'
-import { fmtAmount, fmtDateTime, decisionClass, scoreColor, shortId } from '../lib/utils'
+import { fmtAmount, fmtDateTime, decisionClass, decisionLabel, scoreColor, shortId } from '../lib/utils'
 
 const TIERS = ['low', 'medium', 'high', 'blocked']
 const TIER_COLOR = {
@@ -41,7 +41,7 @@ function TxnRow({ txn, selected, onSelect }) {
         </span>
       </td>
       <td className="tcell">
-        <span className={decisionClass(txn.decision)}>{txn.decision?.toUpperCase()}</span>
+        <span className={decisionClass(txn.decision)}>{decisionLabel(txn.decision)}</span>
       </td>
     </tr>
   )
@@ -428,7 +428,7 @@ export default function Investigate() {
                     <div className="text-xs text-slate-500 uppercase tracking-widest">Transaction</div>
                     <div className="font-mono text-xs text-slate-300 mt-0.5">{selected.transaction_id}</div>
                   </div>
-                  <span className={decisionClass(selected.decision)}>{selected.decision?.toUpperCase()}</span>
+                  <span className={decisionClass(selected.decision)}>{decisionLabel(selected.decision)}</span>
                 </div>
                 <div className="grid grid-cols-2 gap-3 text-sm">
                   <div>

@@ -3,6 +3,7 @@ import {
   fmtAmount,
   decisionClass,
   decisionColor,
+  decisionLabel,
   scoreColor,
   psiStatus,
   shortId,
@@ -55,8 +56,14 @@ describe('decisionClass', () => {
     expect(decisionClass('allow')).toBe('badge-allow')
   })
 
-  it('returns badge-allow for unknown value', () => {
-    expect(decisionClass('unknown')).toBe('badge-allow')
+  it('ignores surrounding whitespace and mixed case', () => {
+    expect(decisionClass(' Review ')).toBe('badge-review')
+  })
+
+  it('shows an unrecognised value as unknown, never as allow', () => {
+    for (const v of ['approve', 'unknown', '', null, undefined, 42]) {
+      expect(decisionClass(v)).toBe('badge-unknown')
+    }
   })
 })
 
@@ -73,6 +80,31 @@ describe('decisionColor', () => {
 
   it('allow is green', () => {
     expect(decisionColor('allow')).toBe('#0d9e75')
+  })
+
+  it('is case-insensitive', () => {
+    expect(decisionColor('BLOCK')).toBe('#d84040')
+    expect(decisionColor('Review')).toBe('#c47f12')
+  })
+
+  it('an unrecognised value is neutral slate, not green', () => {
+    for (const v of ['approve', null, undefined]) {
+      expect(decisionColor(v)).toBe('#64748b')
+    }
+  })
+})
+
+// ── decisionLabel ─────────────────────────────────────────────────────────────
+
+describe('decisionLabel', () => {
+  it('upper-cases known decisions', () => {
+    expect(decisionLabel('block')).toBe('BLOCK')
+    expect(decisionLabel('Allow')).toBe('ALLOW')
+  })
+
+  it('labels anything else UNKNOWN', () => {
+    expect(decisionLabel('approve')).toBe('UNKNOWN')
+    expect(decisionLabel(undefined)).toBe('UNKNOWN')
   })
 })
 

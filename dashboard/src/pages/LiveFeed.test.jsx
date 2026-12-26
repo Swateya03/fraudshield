@@ -18,6 +18,7 @@ global.EventSource = _MockEventSource
 
 import LiveFeed from './LiveFeed'
 import { getTransactions, getDashboardStats, getSSEToken } from '../api/client'
+import { shortId } from '../lib/utils'
 
 const STATS = { total_24h: 142, blocked_24h: 8, review_24h: 14, allowed_24h: 120 }
 const FEED  = {
@@ -79,8 +80,9 @@ describe('LiveFeed', () => {
 
   it('displays a row for each loaded transaction', async () => {
     render(<LiveFeed />)
+    // The feed shows IDs shortened by shortId() (last 8 characters), not the full ID.
     await waitFor(() =>
-      expect(screen.getByText('txn_abc123')).toBeInTheDocument()
+      expect(screen.getByText(shortId(FEED.items[0].transaction_id))).toBeInTheDocument()
     )
   })
 
@@ -93,10 +95,14 @@ describe('LiveFeed', () => {
   })
 
   it('polls dashboard stats with an interval', async () => {
-    vi.useFakeTimers()
+    // shouldAdvanceTime keeps Testing Library's waitFor working under fake timers; plain
+    // vi.useFakeTimers() freezes the timers waitFor itself uses, so the test hung until timeout.
+    vi.useFakeTimers({ shouldAdvanceTime: true })
     render(<LiveFeed />)
     await waitFor(() => expect(getDashboardStats).toHaveBeenCalledTimes(1))
-    vi.advanceTimersByTime(10_000)
+    await vi.advanceTimersByTimeAsync(9_000)
+    expect(getDashboardStats).toHaveBeenCalledTimes(1)      // not before the 10 s interval
+    await vi.advanceTimersByTimeAsync(1_000)
     await waitFor(() => expect(getDashboardStats).toHaveBeenCalledTimes(2))
     vi.useRealTimers()
   })

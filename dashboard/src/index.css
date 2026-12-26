@@ -22,6 +22,7 @@
   .badge-allow  { @apply inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-mono font-medium bg-allow-dim text-allow-text border border-allow/30; }
   .badge-block  { @apply inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-mono font-medium bg-block-dim text-block-text border border-block/30; }
   .badge-review { @apply inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-mono font-medium bg-review-dim text-review-text border border-review/30; }
+  .badge-unknown { @apply inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-mono font-medium bg-slate-800 text-slate-400 border border-slate-600/50; }
 
   /* Panel base */
   .panel { @apply bg-panel border border-border rounded-xl p-4; }

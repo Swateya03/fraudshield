@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from 'react'
 import { Activity } from 'lucide-react'
 import { getTransactions, getDashboardStats, getSSEToken } from '../api/client'
-import { fmtAmount, fmtTime, decisionClass, scoreColor, shortId } from '../lib/utils'
+import { fmtAmount, fmtTime, decisionClass, decisionLabel, scoreColor, shortId } from '../lib/utils'
 
 const MAX_FEED = 50
 
@@ -253,7 +253,7 @@ export default function LiveFeed() {
                   </td>
                   <td className="tcell">
                     <span className={decisionClass(txn.decision)}>
-                      {txn.decision?.toUpperCase()}
+                      {decisionLabel(txn.decision)}
                     </span>
                   </td>
                 </tr>

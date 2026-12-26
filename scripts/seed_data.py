@@ -75,9 +75,10 @@ def _truncate_all_tables() -> None:
     console.print("[dim]Truncated all tables[/dim]")
 
 
-def seed(base_seed: int | None = None):
+def seed(base_seed: int | None = None, anchor: datetime | None = None):
     """base_seed=None keeps the original fixed generator seeds (99, 42, 43, 44, 45) and random IDs.
-    With a base seed, every generator seed and every ID is derived from it, so the run can be redone."""
+    With a base seed, every generator seed and every ID is derived from it. Dates are relative to `anchor`
+    (default: now); the same base seed and anchor regenerate identical data."""
     console.print("\n[bold cyan]FraudShield — Seed Data[/bold cyan]\n")
 
     _wipe_old_data()
@@ -90,11 +91,12 @@ def seed(base_seed: int | None = None):
     from sqlalchemy import insert
     from ml_pipeline.data.simulator import (
         generate_users, generate_devices, generate_transactions,
-        generate_labels, MERCHANTS, validate, set_id_seed, _new_uuid,
+        generate_labels, MERCHANTS, validate, set_id_seed, set_anchor_time, _new_uuid, _utcnow,
     )
     seeds = (dict(merchants=99, users=42, devices=43, transactions=44, labels=45) if base_seed is None else
              {k: base_seed * 10 + i for i, k in enumerate(("merchants", "users", "devices", "transactions", "labels", "ids"))})
     set_id_seed(seeds.get("ids"))
+    set_anchor_time(anchor)
 
     import random
     rng = random.Random(seeds["merchants"])
@@ -108,7 +110,7 @@ def seed(base_seed: int | None = None):
     console.print("[dim]Seeding merchants...[/dim]")
     with engine.begin() as conn:
         for m in MERCHANTS:
-            registered = datetime.utcnow() - timedelta(days=rng.randint(180, 730))
+            registered = _utcnow() - timedelta(days=rng.randint(180, 730))
             conn.execute(insert(merchants_table).prefix_with("OR IGNORE").values(
                 id            = m["id"],
                 name          = m["name"],
@@ -221,6 +223,7 @@ def seed(base_seed: int | None = None):
     meta = {
         "generated_at":   datetime.utcnow().isoformat(),
         "base_seed":      base_seed,
+        "anchor_time":    anchor.isoformat() if anchor else None,
         "seeds":          seeds,
         "n_users":        len(users),
         "n_merchants":    len(MERCHANTS),
@@ -252,4 +255,7 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else None)
     ap.add_argument("--seed", type=int, default=None,
                     help="derive all generator seeds and IDs from this number (default: original fixed seeds, random IDs)")
-    seed(ap.parse_args().seed)
+    ap.add_argument("--anchor-time", default=None,
+                    help="ISO date-time (UTC) that generated dates are relative to (default: now)")
+    args = ap.parse_args()
+    seed(args.seed, datetime.fromisoformat(args.anchor_time) if args.anchor_time else None)

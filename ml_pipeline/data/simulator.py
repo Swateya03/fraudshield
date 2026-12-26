@@ -34,8 +34,7 @@ from typing import Any
 
 from faker import Faker
 
-# IDs: random uuid4 by default. set_id_seed(n) makes them reproducible, so a whole dataset can be
-# regenerated from a recorded seed (scripts/seed_data.py --seed). The split in training is by user ID,
+# IDs: random uuid4 by default. set_id_seed(n) makes them reproducible (scripts/seed_data.py --seed). The split in training is by user ID,
 # so unseeded IDs alone change which users land in the test set from run to run.
 _ID_RNG: random.Random | None = None
 
@@ -43,6 +42,20 @@ _ID_RNG: random.Random | None = None
 def set_id_seed(seed: int | None) -> None:
     global _ID_RNG
     _ID_RNG = None if seed is None else random.Random(seed)
+
+
+# Dates are generated relative to "now". set_anchor_time(dt) fixes that moment, so a recorded seed plus
+# a recorded anchor regenerates exactly the same data; None means the real clock (default).
+_ANCHOR: datetime | None = None
+
+
+def set_anchor_time(anchor: datetime | None) -> None:
+    global _ANCHOR
+    _ANCHOR = anchor
+
+
+def _utcnow() -> datetime:
+    return _ANCHOR if _ANCHOR is not None else datetime.utcnow()
 
 
 def _new_uuid() -> uuid.UUID:
@@ -197,7 +210,7 @@ def generate_users(n: int, seed: int = 42) -> list[dict[str, Any]]:
     fake = Faker("en_IN")
     fake.seed_instance(seed)
     users: list[dict[str, Any]] = []
-    now = datetime.utcnow().replace(microsecond=0)
+    now = _utcnow().replace(microsecond=0)
 
     _TRAIT_PROBS = [
         ("night_owl",     0.08),
@@ -260,7 +273,7 @@ def generate_devices(users: list[dict[str, Any]], seed: int = 43) -> list[dict[s
             first = created_user + timedelta(
                 days=rng.randint(0, 7), hours=rng.randint(0, 20)
             )
-            last  = datetime.utcnow().replace(microsecond=0) - timedelta(
+            last  = _utcnow().replace(microsecond=0) - timedelta(
                 days=rng.randint(0, 14), hours=rng.randint(0, 12)
             )
             if last < first:
@@ -451,7 +464,7 @@ def generate_transactions(
     for d in devices:
         by_user[d["user_id"]].append(d)
 
-    end   = datetime.utcnow().replace(microsecond=0)
+    end   = _utcnow().replace(microsecond=0)
     start = end - timedelta(days=n_days)
 
     transactions: list[dict[str, Any]] = []

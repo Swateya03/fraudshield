@@ -1,7 +1,7 @@
 """
 scripts/metric_sweep.py
 ───────────────────────
-Runs seed_data.py --seed S → train_model.py → verify_metrics.py once per seed and reports, for every
+Runs seed_data.py --seed S --anchor-time A → train_model.py → verify_metrics.py once per seed and reports, for every
 metric the README quotes, the median and the full range (min–max) over the runs.
 
     python scripts/metric_sweep.py --seeds 1-10 --out sweep_results/
@@ -63,7 +63,7 @@ def run(cmd, env, log):
         raise SystemExit(f"{' '.join(cmd)} failed (exit {r.returncode}); see {log}")
 
 
-def one_seed(seed, out_dir):
+def one_seed(seed, out_dir, anchor):
     tmp = Path(tempfile.mkdtemp(prefix=f"fs-sweep-{seed}-"))
     (tmp / "registry").mkdir()
     env = dict(os.environ,
@@ -77,12 +77,12 @@ def one_seed(seed, out_dir):
     log.write_text("")
     py = sys.executable
     t0 = time.time()
-    run([py, "scripts/seed_data.py", "--seed", str(seed)], env, log)
+    run([py, "scripts/seed_data.py", "--seed", str(seed), "--anchor-time", anchor], env, log)
     run([py, "scripts/train_model.py"], env, log)
     out = out_dir / f"seed_{seed}.json"
     run([py, "scripts/verify_metrics.py", "--output", str(out)], env, log)
     res = json.loads(out.read_text())
-    res["_run"] = {"seed": seed, "seconds": round(time.time() - t0, 1),
+    res["_run"] = {"seed": seed, "anchor_time": anchor, "seconds": round(time.time() - t0, 1),
                    "finished_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
     out.write_text(json.dumps(res, indent=2))
     return res
@@ -103,13 +103,16 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--seeds", default="1-10")
     ap.add_argument("--out", default="sweep_results")
+    ap.add_argument("--anchor-time", default=None,
+                    help="UTC date-time all runs generate data relative to (default: now, to the hour); recorded")
     args = ap.parse_args()
     out_dir = Path(args.out).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     seeds = parse_seeds(args.seeds)
+    anchor = args.anchor_time or datetime.now(timezone.utc).replace(tzinfo=None, minute=0, second=0, microsecond=0).isoformat()
     results = []
     for s in seeds:
-        res = one_seed(s, out_dir)
+        res = one_seed(s, out_dir, anchor)
         print(f"seed {s}: done in {res['_run']['seconds']} s", flush=True)
         results.append(res)
     try:
@@ -118,11 +121,11 @@ def main():
     except Exception as exc:  # pragma: no cover
         versions = {"error": str(exc)}
     commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
-    summary = {"seeds": seeds, "python": platform.python_version(), "packages": versions,
+    summary = {"seeds": seeds, "anchor_time": anchor, "python": platform.python_version(), "packages": versions,
                "commit": commit, "metrics": summarise(results),
                "note": "synthetic data; median and full range over the seeds listed"}
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2))
-    lines = [f"Seeds {seeds} · Python {summary['python']} · {versions} · commit {commit}", "",
+    lines = [f"Seeds {seeds} · anchor {anchor} UTC · Python {summary['python']} · {versions} · commit {commit}", "",
              "| Section | Metric | Median | Range (min – max) |", "|---|---|---|---|"]
     for row in summary["metrics"]:
         lines.append(f"| {row['section']} | {row['metric']} | {row['median']} | {row['min']} – {row['max']} |")

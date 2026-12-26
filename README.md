@@ -469,6 +469,13 @@ Test files: `test_api.py`, `test_scoring.py`, `test_repository.py`, `test_redis_
 | `MODEL_REGISTRY_PATH` | `local_store/model_registry` | Where versioned models live |
 | `MLFLOW_TRACKING_URI` | `sqlite:///local_store/mlflow.db` | MLflow experiment tracking. MLflow 3 no longer accepts the old file store (`local_store/mlruns`); to keep old runs, use `mlflow migrate-filestore` |
 | `USE_PU_LEARNING` | `false` | PU Learning for training with unlabeled negatives (opt-in) |
+| `MLFLOW_DISABLE_TELEMETRY` | `true` in `.env.example`, the workflows and the Docker images | Turns off MLflow 3's usage telemetry |
+
+**Upgrading an existing MLflow store from 2.x to 3.x.** Tested with a database created by MLflow 2.18.0:
+
+- *SQLite tracking database* (local `sqlite:///...` or the Docker `mlflow-data` volume): MLflow 3.19 starts on it without `mlflow db upgrade`. On first start it migrates the schema in place and logs a warning; runs and metrics are kept. The migration is one-way: MLflow 2.18 then fails with `Can't locate revision`. Back the file up first. To choose when the migration happens, run `mlflow db upgrade <database_uri>` yourself before starting MLflow 3.
+- *Old file store* (`local_store/mlruns`): MLflow 3 no longer opens it. Copy it into SQLite with `mlflow migrate-filestore --source local_store/mlruns --target sqlite:///local_store/mlflow.db`, or start fresh.
+- *Docker MLflow server*: it accepts API requests only for the Host headers `mlflow:5000` and `localhost:<any port>` (`--allowed-hosts`). Other names, including `127.0.0.1`, get `403 Invalid Host header` on the API even though `/health` answers.
 
 </details>
 

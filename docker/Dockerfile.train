@@ -12,6 +12,9 @@
 
 FROM python:3.11-slim AS base
 
+# MLflow 3 sends usage telemetry by default; MLFLOW_DISABLE_TELEMETRY=true turns it off.
+ENV MLFLOW_DISABLE_TELEMETRY=true
+
 WORKDIR /app
 
 # System deps for XGBoost native libs and psycopg2

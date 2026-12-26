@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: ["main"]
 
+env:
+  MLFLOW_DISABLE_TELEMETRY: "true"   # MLflow 3 usage telemetry off
+
 jobs:
 
   # ── Job 0: Dependency vulnerability scan ──────────────────────────────────
@@ -25,7 +28,12 @@ jobs:
         run: pip install pip-audit==2.7.3
 
       - name: Audit dependencies
-        run: pip-audit -r requirements.txt --strict
+        # Ignored, only this one: GHSA-rr9w-vmjp-9cg9 (CVE-2026-137940), Pillow 13.0.0, no fixed release yet.
+        # It crashes ImageMath integer divide/modulo by -1 on mode-I images (e.g. a crafted TIFF).
+        # FraudShield never imports Pillow or ImageMath and handles no images; Pillow is only pulled in
+        # by matplotlib, plotly, scikit-learn, evidently and factory-boy, none of which reference ImageMath.
+        # Review by 2027-02-25: drop the ignore once Pillow ships a fix. Any other advisory still fails.
+        run: pip-audit -r requirements.txt --strict --ignore-vuln GHSA-rr9w-vmjp-9cg9
 
   # ── Job 1: Unit tests — matrix across Python 3.11 and 3.12 ───────────────
   unit-tests:

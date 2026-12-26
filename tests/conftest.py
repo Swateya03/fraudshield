@@ -22,6 +22,8 @@ os.environ["MODEL_REGISTRY_PATH"] = str(_TEST_ROOT / "model_registry")
 (_TEST_ROOT / "model_registry").mkdir()
 os.environ["MLFLOW_TRACKING_URI"] = str(_TEST_ROOT / "mlruns")
 os.environ["REDIS_URL"] = os.environ.get("TEST_REDIS_URL", "redis://localhost:6379/15")
+# Tests use short tokens (test_token_123), which the API refuses outside development.
+os.environ["APP_ENV"] = "development"
 
 from fraudshield_core import config as _config  # noqa: E402
 from fraudshield_core import db as _db  # noqa: E402

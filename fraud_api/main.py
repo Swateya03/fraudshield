@@ -67,6 +67,9 @@ try:
 except Exception:
     _otel_enabled = False
 from fraudshield_core.config import config
+from fraudshield_core.api_token import (
+    current_token, startup_error_message, token_problem, tokens_match,
+)
 from fraudshield_core.db import create_all_tables, get_engine
 from fraudshield_core.redis_client import get_redis
 from fraudshield_core.logging import get_logger, request_id_var
@@ -505,8 +508,18 @@ def _authenticate(authorization: Optional[str]) -> None:
     token = authorization[7:]
     # Read from env at request time so operators can rotate the token
     # by updating the env var without restarting the process.
-    current_token = os.getenv("API_TOKEN", config.API_TOKEN)
-    if token != current_token:
+    problem = token_problem()
+    if problem:
+        # Same rule as at startup: a rotation to a weak token must not take effect silently.
+        log.error("auth_refused_weak_token", reason=problem)
+        raise HTTPException(
+            status_code=503,
+            detail={"error": {
+                "code":    "SERVER_MISCONFIGURED",
+                "message": "API token is not configured safely for this environment"
+            }}
+        )
+    if not tokens_match(token, current_token()):
         raise HTTPException(
             status_code=401,
             detail={"error": {
@@ -612,6 +625,11 @@ def _query_stats() -> dict:
 @app.on_event("startup")
 async def startup():
     global _serving_version
+    problem = token_problem()
+    if problem:
+        message = startup_error_message(problem)
+        log.error("startup_refused_weak_token", reason=problem)
+        raise RuntimeError(message)
     create_all_tables()
     try:
         _, meta = _model_registry.load("current")
@@ -1224,6 +1242,11 @@ async def get_sse_token(
     return {"token": sse_token, "expires_in": 60}
 
 
+def _permanent_token_ok(token: str) -> bool:
+    """Same token source and rules as _authenticate (env at request time, constant-time compare)."""
+    return token_problem() is None and tokens_match(token, current_token())
+
+
 @app.get("/v1/stream")
 async def stream_transactions(token: Optional[str] = None):
     """
@@ -1242,10 +1265,10 @@ async def stream_transactions(token: Optional[str] = None):
             token_valid = True
         else:
             # Permanent token fallback (e.g. Redis down, or direct API access)
-            token_valid = (token == config.API_TOKEN)
+            token_valid = _permanent_token_ok(token)
     except Exception:
         # Redis unavailable — fall back to permanent token check
-        token_valid = (token == config.API_TOKEN)
+        token_valid = _permanent_token_ok(token)
 
     if not token_valid:
         raise HTTPException(status_code=401, detail="Unauthorized")

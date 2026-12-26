@@ -19,6 +19,7 @@ env:
   DB_URL: "sqlite:///local_store/fraud.db"
   REDIS_URL: "redis://localhost:6379"
   API_TOKEN: "ci_token"
+  APP_ENV: "development"   # ci_token is short; the API refuses it outside development
   FRAUD_THRESHOLD: "0.50"
   REVIEW_THRESHOLD: "0.20"
 

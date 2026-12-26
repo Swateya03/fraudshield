@@ -63,6 +63,7 @@ jobs:
           DB_URL: "sqlite:///local_store/test.db"
           REDIS_URL: "redis://localhost:6379"
           API_TOKEN: "test_token_123"
+          APP_ENV: "development"   # short test token is refused outside development
           MODEL_REGISTRY_PATH: "local_store/model_registry"
           CURRENT_MODEL_VERSION: "v1.0.0"
 
@@ -97,6 +98,7 @@ jobs:
           DB_URL: "sqlite:///local_store/test_integration.db"
           REDIS_URL: "redis://localhost:6379"
           API_TOKEN: "test_token_123"
+          APP_ENV: "development"   # short test token is refused outside development
           MODEL_REGISTRY_PATH: "local_store/model_registry"
           FRAUD_THRESHOLD: "0.50"
           REVIEW_THRESHOLD: "0.20"
@@ -137,6 +139,7 @@ jobs:
           REDIS_URL: "redis://localhost:6379"
           DB_URL: "sqlite:///local_store/test_redis.db"
           API_TOKEN: "test_token_123"
+          APP_ENV: "development"   # short test token is refused outside development
           MODEL_REGISTRY_PATH: "local_store/model_registry"
 
   # ── Job 4: OpenAPI contract tests — schemathesis property-based ──────────
@@ -164,6 +167,7 @@ jobs:
           DB_URL: "sqlite:///local_store/test_contract.db"
           REDIS_URL: "redis://localhost:6379"
           API_TOKEN: "test_token_123"
+          APP_ENV: "development"   # short test token is refused outside development
           MODEL_REGISTRY_PATH: "local_store/model_registry"
           FRAUD_THRESHOLD: "0.50"
           REVIEW_THRESHOLD: "0.20"

@@ -145,10 +145,25 @@ class FeatureBuilder:
             except (ValueError, TypeError):
                 fv.time_since_last_txn_secs = 86400.0
 
-        # Update velocity counter (fire-and-forget, async in production)
-        self._increment_velocity(txn.user_id)
-
+        # Velocity is counted by count_once() after the decision is saved, not here: a failed or
+        # retried attempt, a takeover, or a dry run must not count the transaction again.
         return fv
+
+    def count_once(self, user_id: str, transaction_id: str) -> bool:
+        """Increment the user's velocity counters for this transaction, at most once per transaction_id.
+        A Redis SET NX marker (kept for the longest window, 24 h) makes repeats no-ops. Returns True if
+        it counted. Without Redis nothing is counted here: velocity then comes from transaction rows in
+        the database, and a transaction row is only ever inserted once."""
+        if not self._redis_alive:
+            return False
+        try:
+            if not self._redis.set(f"velocity_counted:{transaction_id}", 1, nx=True, ex=86400):
+                return False
+        except Exception:
+            self._redis_alive = False
+            return False
+        self._increment_velocity(user_id)
+        return True
 
     def _get_velocity(self, user_id: str, window: str) -> float:
         """Read velocity from Redis INCR counter."""

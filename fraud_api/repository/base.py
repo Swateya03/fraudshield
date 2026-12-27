@@ -55,7 +55,7 @@ class UserRepository(ABC):
 class TransactionRepository(ABC):
 
     @abstractmethod
-    def save(self, transaction: Transaction) -> None:
+    def save(self, transaction: Transaction) -> bool:
         ...
 
     @abstractmethod
@@ -81,7 +81,7 @@ class TransactionRepository(ABC):
 class FraudScoreRepository(ABC):
 
     @abstractmethod
-    def save(self, score: FraudScore) -> None:
+    def save(self, score: FraudScore) -> bool:
         ...
 
     @abstractmethod
@@ -89,10 +89,31 @@ class FraudScoreRepository(ABC):
         ...
 
 
+class ScoringClaimRepository(ABC):
+
+    @abstractmethod
+    def acquire(self, transaction_id: str, owner: str, stale_after_s: float) -> bool:
+        """Claim the right to score transaction_id. True if this owner now holds the claim: either no
+        claim existed, or the existing one is older than stale_after_s (taken over). Atomic: of several
+        simultaneous callers at most one gets True."""
+        ...
+
+    @abstractmethod
+    def release(self, transaction_id: str, owner: str) -> None:
+        """Drop the claim if this owner still holds it."""
+        ...
+
+
 class FraudLabelRepository(ABC):
 
     @abstractmethod
     def save(self, label: FraudLabel) -> None:
+        ...
+
+    @abstractmethod
+    def upsert(self, label: FraudLabel) -> str:
+        """Set the label for label.transaction_id. Returns "created", "unchanged" (same is_fraud
+        already stored; nothing written) or "updated" (old value, time and source moved to history)."""
         ...
 
     @abstractmethod

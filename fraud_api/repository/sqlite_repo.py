@@ -26,12 +26,13 @@ from fraudshield_core.models import (
 from fraudshield_core.db import (
     get_engine,
     users_table, merchants_table, transactions_table, fraud_scores_table,
-    fraud_labels_table, user_risk_history_table, devices_table
+    fraud_labels_table, user_risk_history_table, devices_table, fraud_label_history_table,
+    scoring_claims_table
 )
 from fraud_api.repository.base import (
     UserRepository, TransactionRepository,
     FraudScoreRepository, FraudLabelRepository,
-    MerchantRepository,
+    MerchantRepository, ScoringClaimRepository,
 )
 
 
@@ -157,9 +158,12 @@ class SQLiteTransactionRepository(TransactionRepository):
     def __init__(self, engine: Engine = None):
         self.engine = engine or get_engine()
 
-    def save(self, transaction: Transaction) -> None:
+    def save(self, transaction: Transaction) -> bool:
+        """Insert the transaction. Returns False, writing nothing, if the id already exists.
+        INSERT OR IGNORE makes the check and the insert one atomic statement, so of two
+        simultaneous requests with the same id exactly one gets True."""
         with self.engine.begin() as conn:
-            conn.execute(
+            result = conn.execute(
                 insert(transactions_table).prefix_with("OR IGNORE").values(
                     id          = transaction.id,
                     user_id     = transaction.user_id,
@@ -172,6 +176,7 @@ class SQLiteTransactionRepository(TransactionRepository):
                     created_at  = transaction.created_at,
                 )
             )
+        return result.rowcount == 1
 
     def get_by_id(self, transaction_id: str) -> Optional[Transaction]:
         with self.engine.connect() as conn:
@@ -227,10 +232,11 @@ class SQLiteFraudScoreRepository(FraudScoreRepository):
     def __init__(self, engine: Engine = None):
         self.engine = engine or get_engine()
 
-    def save(self, score: FraudScore) -> None:
+    def save(self, score: FraudScore) -> bool:
+        """Insert the score. Returns False, writing nothing, if a score for this transaction exists."""
         with self.engine.begin() as conn:
-            conn.execute(
-                insert(fraud_scores_table).values(
+            result = conn.execute(
+                insert(fraud_scores_table).prefix_with("OR IGNORE").values(
                     id             = score.id,
                     transaction_id = score.transaction_id,
                     score          = score.score,
@@ -243,6 +249,7 @@ class SQLiteFraudScoreRepository(FraudScoreRepository):
                     ab_variant     = score.ab_variant,
                 )
             )
+        return result.rowcount == 1
 
     def get_by_transaction_id(self, transaction_id: str) -> Optional[FraudScore]:
         with self.engine.connect() as conn:
@@ -266,6 +273,32 @@ class SQLiteFraudScoreRepository(FraudScoreRepository):
         )
 
 
+class SQLiteScoringClaimRepository(ScoringClaimRepository):
+
+    def __init__(self, engine: Engine = None):
+        self.engine = engine or get_engine()
+
+    def acquire(self, transaction_id: str, owner: str, stale_after_s: float) -> bool:
+        now = datetime.utcnow()
+        with self.engine.begin() as conn:
+            if conn.execute(insert(scoring_claims_table).prefix_with("OR IGNORE").values(
+                    transaction_id=transaction_id, owner=owner, claimed_at=now)).rowcount == 1:
+                return True
+            # Conditional takeover of a stale claim: one UPDATE, so only one caller can match.
+            return conn.execute(
+                update(scoring_claims_table)
+                .where(and_(scoring_claims_table.c.transaction_id == transaction_id,
+                            scoring_claims_table.c.claimed_at < now - timedelta(seconds=stale_after_s)))
+                .values(owner=owner, claimed_at=now)
+            ).rowcount == 1
+
+    def release(self, transaction_id: str, owner: str) -> None:
+        with self.engine.begin() as conn:
+            conn.execute(scoring_claims_table.delete().where(and_(
+                scoring_claims_table.c.transaction_id == transaction_id,
+                scoring_claims_table.c.owner == owner)))
+
+
 class SQLiteFraudLabelRepository(FraudLabelRepository):
 
     def __init__(self, engine: Engine = None):
@@ -284,6 +317,46 @@ class SQLiteFraudLabelRepository(FraudLabelRepository):
                     notes          = label.notes,
                 )
             )
+
+    def upsert(self, label: FraudLabel) -> str:
+        """One transaction per call. INSERT OR IGNORE comes first, so the transaction holds SQLite's
+        write lock before it reads; simultaneous calls for the same transaction_id run one after the
+        other. The UPDATE is also conditional on the value just read, as a second guard."""
+        values = dict(is_fraud=label.is_fraud, label_source=label.label_source.value,
+                      labeled_at=label.labeled_at, labeled_by=label.labeled_by, notes=label.notes)
+        for _ in range(5):
+            with self.engine.begin() as conn:
+                inserted = conn.execute(
+                    insert(fraud_labels_table).prefix_with("OR IGNORE").values(
+                        id=label.id, transaction_id=label.transaction_id, **values)
+                ).rowcount == 1
+                if inserted:
+                    return "created"
+                old = conn.execute(select(fraud_labels_table).where(
+                    fraud_labels_table.c.transaction_id == label.transaction_id)).fetchone()
+                if bool(old.is_fraud) == bool(label.is_fraud):
+                    return "unchanged"
+                changed = conn.execute(
+                    update(fraud_labels_table)
+                    .where(and_(fraud_labels_table.c.transaction_id == label.transaction_id,
+                                fraud_labels_table.c.is_fraud == old.is_fraud))
+                    .values(**values)
+                ).rowcount == 1
+                if not changed:
+                    continue   # changed underneath us (nothing written yet); re-read and retry
+                conn.execute(insert(fraud_label_history_table).values(
+                    id=str(uuid.uuid4()), transaction_id=old.transaction_id, is_fraud=old.is_fraud,
+                    label_source=old.label_source, labeled_by=old.labeled_by,
+                    labeled_at=old.labeled_at, notes=old.notes, replaced_at=datetime.utcnow()))
+                return "updated"
+        raise RuntimeError("label kept changing during update")
+
+    def get_history(self, transaction_id: str) -> List[dict]:
+        with self.engine.connect() as conn:
+            rows = conn.execute(select(fraud_label_history_table)
+                                .where(fraud_label_history_table.c.transaction_id == transaction_id)
+                                .order_by(fraud_label_history_table.c.replaced_at)).fetchall()
+        return [dict(r._mapping) for r in rows]
 
     def get_by_transaction_id(self, transaction_id: str) -> Optional[FraudLabel]:
         with self.engine.connect() as conn:

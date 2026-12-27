@@ -19,7 +19,7 @@ import time
 import json
 import threading
 from datetime import datetime
-from typing import Optional
+from typing import Literal, Optional
 from dataclasses import asdict
 
 import os
@@ -32,11 +32,11 @@ from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
 from starlette.middleware.base import BaseHTTPMiddleware
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field
 import uvicorn
 from prometheus_client import make_wsgi_app
 
-from fraudshield_core.models import Transaction, Channel
+from fraudshield_core.models import Transaction, Channel, RiskTier
 
 # ── OpenTelemetry — instrument before app is created ─────────────────────────
 # Silently skipped when the SDK is not installed or OTEL_EXPORTER_OTLP_ENDPOINT
@@ -83,6 +83,7 @@ from fraud_api.repository.sqlite_repo import (
     SQLiteFraudScoreRepository,
     SQLiteFraudLabelRepository,
     SQLiteMerchantRepository,
+    SQLiteScoringClaimRepository,
 )
 
 # ── Scoring ──────────────────────────────────
@@ -123,7 +124,7 @@ from fraud_api.events.observers import (
 )
 
 # ── Service ──────────────────────────────────
-from fraud_api.services.fraud_service import FraudService
+from fraud_api.services.fraud_service import FraudService, TransactionConflict, TransactionPending
 from ml_pipeline.training.registry import LocalFileRegistry
 from fraud_api.metrics import record_score, set_model_version, set_rollback_target
 
@@ -189,6 +190,7 @@ txn_repo      = SQLiteTransactionRepository(engine)
 score_repo    = SQLiteFraudScoreRepository(engine)
 label_repo    = SQLiteFraudLabelRepository(engine)
 merchant_repo = SQLiteMerchantRepository(engine)
+claim_repo    = SQLiteScoringClaimRepository(engine)
 publisher     = InMemoryPublisher()
 scorer        = FraudScorer(_strategy)
 if _challenger_strategy:
@@ -207,6 +209,7 @@ service = FraudService(
     feature_builder = feat_builder,
     publisher       = publisher,
     merchant_repo   = merchant_repo,
+    claim_repo      = claim_repo,
 )
 
 
@@ -374,26 +377,13 @@ class ScoreRequest(BaseModel):
     user_id:          str   = Field(..., min_length=1)
     merchant_id:      str   = Field(..., min_length=1)
     amount:           float = Field(..., gt=0, le=10_000_000)
-    currency:         str   = Field(default="INR")
-    channel:          str   = Field(...)
+    # Literal types put the allowed values in the OpenAPI schema; before, the schema said "any string"
+    # while a validator rejected everything but these.
+    currency:         Literal["INR", "USD", "EUR"] = "INR"
+    channel:          Literal[tuple(c.value for c in Channel)] = Field(...)
     device_id:        Optional[str] = None
     ip_address:       Optional[str] = None
-    dry_run:          bool          = False
-
-    @field_validator("currency")
-    @classmethod
-    def valid_currency(cls, v):
-        if v not in {"INR", "USD", "EUR"}:
-            raise ValueError(f"currency must be INR/USD/EUR, got {v}")
-        return v
-
-    @field_validator("channel")
-    @classmethod
-    def valid_channel(cls, v):
-        valid = {c.value for c in Channel}
-        if v not in valid:
-            raise ValueError(f"channel must be one of {valid}, got {v}")
-        return v
+    dry_run:          bool          = Field(False, strict=True)   # reject 0/1/"true" (schema says boolean)
 
 
 class ScoreResponse(BaseModel):
@@ -474,7 +464,8 @@ class BatchScoreItem(BaseModel):
     model_version:     Optional[str]   = None
     latency_ms:        Optional[int]   = None
     ab_variant:        str             = "champion"
-    error:             Optional[str]   = None
+    duplicate:         bool            = False   # stored decision returned for a repeated transaction_id
+    error:             Optional[str]   = None    # an error code, never raw exception text
 
 
 class BatchScoreResponse(BaseModel):
@@ -865,7 +856,8 @@ async def promote_model(
 
 class ABRequest(BaseModel):
     challenger_version: Optional[str] = None   # None = disable A/B
-    traffic_pct:        float          = 0.3   # fraction to challenger (0.0–1.0)
+    # strict: reject true/false or "0.5" instead of converting them (the schema says number)
+    traffic_pct:        float          = Field(0.3, strict=True)   # fraction to challenger, clamped to 0.0–1.0
 
 @app.get("/v1/model/ab")
 async def get_ab_routing(authorization: Optional[str] = Header(None, alias="Authorization")):
@@ -916,7 +908,16 @@ async def set_ab_routing(
     return {"ab_enabled": True, "challenger_version": body.challenger_version, "traffic_pct": pct}
 
 
-@app.post("/v1/transactions/score", response_model=ScoreResponse)
+_DUPLICATE_409 = {409: {
+    "description": "transaction_id already recorded with different details (TRANSACTION_ID_CONFLICT), "
+                   "or another request is still scoring it (TRANSACTION_PENDING; retry shortly)",
+    "content": _ERROR_BODY}}
+
+_CONFLICT_MSG = "transaction_id already recorded with different details"
+_PENDING_MSG = "another request is still scoring this transaction_id; retry shortly"
+
+
+@app.post("/v1/transactions/score", response_model=ScoreResponse, responses=_DUPLICATE_409)
 @limiter.limit("60/minute")
 async def score_transaction(
     request:          Request,
@@ -930,6 +931,8 @@ async def score_transaction(
 
     - Auth: Bearer token required
     - Idempotency: include Idempotency-Key header for safe retries
+    - Repeated transaction_id with the same details: the stored decision is returned
+      (X-Duplicate-Replay: true) and nothing new is written; different details: 409
     - SLA: responds in under 200ms
     """
     request_id = x_request_id or str(uuid.uuid4())[:8]
@@ -963,9 +966,16 @@ async def score_transaction(
     )
 
     # Score (run sync service in thread pool — does multiple DB reads/writes)
-    fraud_score = await asyncio.to_thread(service.process, txn, dry_run=body.dry_run,
-                                          serving_version=_serving_version,
-                                          challenger_version=_challenger_version)
+    try:
+        fraud_score = await asyncio.to_thread(service.process, txn, dry_run=body.dry_run,
+                                              serving_version=_serving_version,
+                                              challenger_version=_challenger_version)
+    except TransactionConflict:
+        raise HTTPException(status_code=409, detail={"error": {
+            "code": "TRANSACTION_ID_CONFLICT", "message": _CONFLICT_MSG}})
+    except TransactionPending:
+        raise HTTPException(status_code=409, detail={"error": {
+            "code": "TRANSACTION_PENDING", "message": _PENDING_MSG}})
 
     # Build response
     response = {
@@ -977,6 +987,10 @@ async def score_transaction(
         "latency_ms":        fraud_score.latency_ms,
         "request_id":        request_id,
     }
+
+    if fraud_score.replayed:
+        # Same transaction seen before: nothing was written, so no stream event, metric or webhook.
+        return JSONResponse(content=response, headers={"X-Duplicate-Replay": "true"})
 
     # Cache for idempotency (skip for dry-run — nothing was persisted)
     if idempotency_key and not body.dry_run:
@@ -1059,10 +1073,12 @@ async def score_batch(
                 ip_address  = txn_req.ip_address,
                 created_at  = datetime.utcnow(),
             )
-            fraud_score = await asyncio.to_thread(service.process, txn, dry_run=txn_req.dry_run, serving_version=_serving_version, challenger_version=_challenger_version)
-            record_score(decision=fraud_score.decision.value, strategy=scorer.strategy_name,
-                         score=fraud_score.score, latency_ms=fraud_score.latency_ms,
-                         ab_variant=fraud_score.ab_variant)
+            # wait_s=0: a batch never waits on another request's claim; such an item reports TRANSACTION_PENDING.
+            fraud_score = await asyncio.to_thread(service.process, txn, dry_run=txn_req.dry_run, serving_version=_serving_version, challenger_version=_challenger_version, wait_s=0)
+            if not fraud_score.replayed:
+                record_score(decision=fraud_score.decision.value, strategy=scorer.strategy_name,
+                             score=fraud_score.score, latency_ms=fraud_score.latency_ms,
+                             ab_variant=fraud_score.ab_variant)
             results.append(BatchScoreItem(
                 transaction_id    = txn.id,
                 fraud_probability = fraud_score.score,
@@ -1070,13 +1086,17 @@ async def score_batch(
                 reason_codes      = fraud_score.reason_codes,
                 model_version     = fraud_score.model_version,
                 latency_ms        = fraud_score.latency_ms,
+                duplicate         = fraud_score.replayed,
             ))
-        except Exception as exc:
+        except (TransactionConflict, TransactionPending) as exc:
             error_count += 1
-            results.append(BatchScoreItem(
-                transaction_id = txn_req.transaction_id,
-                error          = str(exc),
-            ))
+            code = "TRANSACTION_ID_CONFLICT" if isinstance(exc, TransactionConflict) else "TRANSACTION_PENDING"
+            results.append(BatchScoreItem(transaction_id=txn_req.transaction_id, error=code))
+        except Exception as exc:
+            # Never return exception text (it can contain SQL or internals); log it instead.
+            error_count += 1
+            log.error("batch_item_failed", txn_id=txn_req.transaction_id, error=repr(exc))
+            results.append(BatchScoreItem(transaction_id=txn_req.transaction_id, error="SCORING_FAILED"))
 
     return BatchScoreResponse(results=results, count=len(results) - error_count, errors=error_count)
 
@@ -1372,61 +1392,70 @@ async def get_user(
     )
 
 
+class LabelRequest(BaseModel):
+    transaction_id: str            = Field(..., min_length=1)
+    # strict: bool("false") is True, so a string here used to be stored as a fraud label
+    is_fraud:       bool           = Field(..., strict=True)
+    notes:          Optional[str]  = None
+
+
+class RiskTierRequest(BaseModel):
+    risk_tier: Literal[tuple(t.value for t in RiskTier)]
+    reason:    Optional[str] = None
+
+
 @app.post("/v1/labels")
 async def submit_label(
-    body:          dict,
+    body:          LabelRequest,
     authorization: Optional[str] = Header(None, alias="Authorization"),
 ):
-    """Submit a fraud label (chargeback or analyst review)."""
+    """Submit a fraud label (chargeback or analyst review).
+
+    status is "created", "unchanged" (same value already stored; nothing written) or "updated"
+    (the previous value, its time and its source are kept in fraud_label_history)."""
     _authenticate(authorization)
     from fraudshield_core.models import FraudLabel, LabelSource
-    txn_id   = body.get("transaction_id")
-    is_fraud = body.get("is_fraud")
-    if txn_id is None or is_fraud is None:
-        raise HTTPException(status_code=400,
-            detail={"error": {"code": "MISSING_REQUIRED_FIELD",
-                               "message": "transaction_id and is_fraud are required"}})
+    txn_id   = body.transaction_id
+    is_fraud = body.is_fraud
     label = FraudLabel(
         id             = str(uuid.uuid4()),
         transaction_id = txn_id,
-        is_fraud       = bool(is_fraud),
+        is_fraud       = is_fraud,
         label_source   = LabelSource.MANUAL_REVIEW,
         labeled_at     = datetime.utcnow(),
         labeled_by     = "analyst",
-        notes          = body.get("notes"),
+        notes          = body.notes,
     )
-    await asyncio.to_thread(label_repo.save, label)
-    return {"transaction_id": txn_id, "is_fraud": is_fraud, "saved": True}
+    # Same value again: no change. Different value: updated, old value kept in fraud_label_history.
+    status = await asyncio.to_thread(label_repo.upsert, label)
+    return {"transaction_id": txn_id, "is_fraud": is_fraud, "status": status,
+            "saved": status != "unchanged"}
 
 
 @app.patch("/v1/users/{user_id}/risk-tier")
 async def update_risk_tier(
     user_id:       str,
-    body:          dict,
+    body:          RiskTierRequest,
     request:       Request,
     authorization: Optional[str] = Header(None, alias="Authorization"),
 ):
     """Analyst updates a user's risk tier manually. Change is logged with caller IP."""
     _authenticate(authorization)
-    new_tier = body.get("risk_tier")
-    if not new_tier:
-        raise HTTPException(status_code=400,
-            detail={"error": {"code": "MISSING_REQUIRED_FIELD",
-                               "field": "risk_tier"}})
+    new_tier = body.risk_tier
     caller_ip = request.headers.get("X-Forwarded-For", request.client.host if request.client else None)
     await asyncio.to_thread(
         user_repo.update_risk_tier,
         user_id,
         new_tier,
         "analyst",
-        body.get("reason"),
+        body.reason,
         caller_ip,
     )
     return {"user_id": user_id, "risk_tier": new_tier, "updated": True}
 
 
-@app.get("/v1/drift/report", responses={422: {
-    "description": "Invalid parameters, or not enough data for drift detection (code DRIFT_ERROR)",
+@app.get("/v1/drift/report", responses={409: {
+    "description": "Not enough data for drift detection yet (code DRIFT_ERROR)",
     "content": _ERROR_BODY}})
 async def drift_report(
     background_tasks: BackgroundTasks,
@@ -1441,7 +1470,8 @@ async def drift_report(
     from ml_pipeline.monitoring.drift import run_drift_report
     report = await asyncio.to_thread(run_drift_report)
     if "error" in report:
-        raise HTTPException(status_code=422, detail={"error": {"code": "DRIFT_ERROR", "message": report["error"]}})
+        # 409, not 422: the request is fine, the server's data is not ready for it yet.
+        raise HTTPException(status_code=409, detail={"error": {"code": "DRIFT_ERROR", "message": report["error"]}})
 
     from fraud_api.metrics import update_psi_metrics
     update_psi_metrics(report.get("psi_by_feature", {}))

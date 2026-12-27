@@ -15,6 +15,8 @@ import shutil
 import tempfile
 from pathlib import Path
 
+import pytest
+
 _TEST_ROOT = Path(tempfile.mkdtemp(prefix="fraudshield-tests-"))
 
 os.environ["DB_URL"] = f"sqlite:///{(_TEST_ROOT / 'test.db').as_posix()}"
@@ -43,6 +45,19 @@ def _flush_test_redis() -> None:
 
 
 _flush_test_redis()
+
+
+@pytest.fixture(autouse=True)
+def _reset_rate_limits():
+    """Clear the API's per-token rate-limit counters before each test.
+
+    The suite sends far more than 60 score requests a minute with one token, so on a fast machine a
+    later test could get 429 instead of the status it checks. The API's real limits are unchanged;
+    only the in-memory counters are cleared between tests.
+    """
+    from fraud_api import main
+    main.limiter.reset()
+    yield
 
 
 def pytest_sessionfinish(session, exitstatus):

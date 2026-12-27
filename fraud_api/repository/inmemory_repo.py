@@ -10,6 +10,7 @@ Usage in tests:
     # test without any DB
 """
 
+import threading
 from typing import Optional, List, Dict
 from datetime import datetime
 from fraudshield_core.models import (
@@ -17,7 +18,7 @@ from fraudshield_core.models import (
 )
 from fraud_api.repository.base import (
     UserRepository, TransactionRepository,
-    FraudScoreRepository, FraudLabelRepository
+    FraudScoreRepository, FraudLabelRepository, ScoringClaimRepository,
 )
 
 
@@ -59,9 +60,14 @@ class InMemoryTransactionRepository(TransactionRepository):
 
     def __init__(self):
         self._txns: Dict[str, Transaction] = {}
+        self._lock = threading.Lock()
 
-    def save(self, transaction: Transaction) -> None:
-        self._txns[transaction.id] = transaction
+    def save(self, transaction: Transaction) -> bool:
+        with self._lock:
+            if transaction.id in self._txns:
+                return False
+            self._txns[transaction.id] = transaction
+            return True
 
     def get_by_id(self, transaction_id: str) -> Optional[Transaction]:
         return self._txns.get(transaction_id)
@@ -84,20 +90,62 @@ class InMemoryFraudScoreRepository(FraudScoreRepository):
     def __init__(self):
         self._scores: Dict[str, FraudScore] = {}
 
-    def save(self, score: FraudScore) -> None:
+    def save(self, score: FraudScore) -> bool:
+        if score.transaction_id in self._scores:
+            return False
         self._scores[score.transaction_id] = score
+        return True
 
     def get_by_transaction_id(self, tid: str) -> Optional[FraudScore]:
         return self._scores.get(tid)
+
+
+class InMemoryScoringClaimRepository(ScoringClaimRepository):
+
+    def __init__(self):
+        self._claims: Dict[str, tuple] = {}
+        self._lock = threading.Lock()
+
+    def acquire(self, transaction_id: str, owner: str, stale_after_s: float) -> bool:
+        from datetime import timedelta
+        now = datetime.utcnow()
+        with self._lock:
+            held = self._claims.get(transaction_id)
+            if held is None or held[1] < now - timedelta(seconds=stale_after_s):
+                self._claims[transaction_id] = (owner, now)
+                return True
+            return False
+
+    def release(self, transaction_id: str, owner: str) -> None:
+        with self._lock:
+            if self._claims.get(transaction_id, (None,))[0] == owner:
+                del self._claims[transaction_id]
 
 
 class InMemoryFraudLabelRepository(FraudLabelRepository):
 
     def __init__(self):
         self._labels: Dict[str, FraudLabel] = {}
+        self.history: List[dict] = []
+        self._lock = threading.Lock()
 
     def save(self, label: FraudLabel) -> None:
         self._labels[label.transaction_id] = label
+
+    def upsert(self, label: FraudLabel) -> str:
+        with self._lock:
+            old = self._labels.get(label.transaction_id)
+            if old is None:
+                self._labels[label.transaction_id] = label
+                return "created"
+            if old.is_fraud == label.is_fraud:
+                return "unchanged"
+            self.history.append({"transaction_id": old.transaction_id, "is_fraud": old.is_fraud,
+                                 "label_source": old.label_source, "labeled_by": old.labeled_by,
+                                 "labeled_at": old.labeled_at, "notes": old.notes,
+                                 "replaced_at": datetime.utcnow()})
+            self._labels[label.transaction_id] = label
+            return "updated"
 
     def get_by_transaction_id(self, tid: str) -> Optional[FraudLabel]:
         return self._labels.get(tid)

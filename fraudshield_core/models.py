@@ -272,6 +272,7 @@ class FraudScore:
     latency_ms:      int
     scored_at:       datetime
     ab_variant:      str = "champion"
+    replayed:        bool = False   # True when returned from storage for a repeated transaction_id
 
 
 @dataclass

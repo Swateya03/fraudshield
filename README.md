@@ -286,7 +286,7 @@ Rate limit: **300 req/min per token** (100/sec burst; configurable via `RATE_LIM
 | `GET` | `/v1/drift/report` | PSI drift detection (live); auto-queues retrain when `DRIFT_AUTO_RETRAIN=true` |
 | `GET` | `/v1/stream` | SSE push per scored transaction; auth via `?token=` |
 | `POST` | `/v1/stream/token` | Exchange API token for 60s SSE token (browsers can't set headers on EventSource) |
-| `POST` | `/v1/labels` | Submit fraud label (chargeback / human review) |
+| `POST` | `/v1/labels` | Submit or change a fraud label (chargeback / human review); changes are kept in `fraud_label_history` |
 | `GET` | `/v1/dashboard/stats` | 24-hour scoring summary |
 | `GET` | `/health` | Deep check — DB + Redis + model; returns `ok` or `degraded` |
 | `GET` | `/health/live` | K8s liveness probe — 200 while process is alive |
@@ -310,8 +310,11 @@ curl -X POST http://localhost:8000/v1/transactions/score \
   }'
 ```
 
-- `"dry_run": true` scores without persisting or appearing in the Live Feed.
+- `"dry_run": true` scores without persisting, counting toward velocity, or appearing in the Live Feed.
 - An `Idempotency-Key: <key>` header makes the same key return the cached response (24 h Redis TTL).
+- A repeated `transaction_id` with the same details returns the stored decision (header `X-Duplicate-Replay: true`) and writes nothing new. With different details it returns 409 `TRANSACTION_ID_CONFLICT`. A stored transaction without a decision (for example seeded data) is scored. Batch requests apply the same rules per item and report errors as codes, never exception text.
+- One request scores a transaction at a time (a claim in `scoring_claims`). If scoring fails, the claim is released and a retry scores it; a claim left by a crashed process is taken over after 30 s by exactly one request. A request that finds another one still scoring waits up to 3 s for its decision, then returns 409 `TRANSACTION_PENDING` (batch items do not wait). Velocity counts each transaction once, after its decision is saved.
+- `POST /v1/labels` with the value already stored returns `"status": "unchanged"`. A different value updates the label and keeps the old value, its time and its source in `fraud_label_history`.
 - All amounts are normalised to INR before feature computation (`FX_USD`, `FX_EUR` in `.env`).
 
 ## Dashboard pages
@@ -554,6 +557,7 @@ Two design choices follow from the results above:
 - **No hyperparameter search.** model hyperparameters (tree depth, learning rate, estimator count) are fixed sane defaults, not searched. Formal model selection (grid / random / Bayesian) isn't run; on real data the optimal settings shift with the true fraud rate and should be tuned, ideally inside the retrain loop.
 - **F1-based threshold selection vs asymmetric cost.** the training-time threshold maximises F1, which weights precision and recall equally. Fraud costs are asymmetric (a missed fraud costs more than a false decline), so the principled objective is F-beta (β > 1) or minimising expected cost directly, once real chargeback dollars are known. The deployed BLOCK/REVIEW thresholds already reflect the asymmetry; the selection objective does not yet.
 - **Static FX rates.** currency normalisation uses fixed exchange rates (`FX_USD`, `FX_EUR` env vars). Stale rates introduce a systematic amount bias in INR-normalised features, particularly `amount_zscore`.
+- **Velocity can miss a transaction after a crash.** With Redis on, velocity is counted after the decision is saved; if the process dies between saving the decision and counting it, that transaction is missing from the velocity counters.
 - **Cold-start users.** new users have no velocity history (`velocity_*` = 0). The model falls back to merchant/channel/IP signals. Scores for first-time users are less reliable and tend toward the prior.
 - **PSI detects feature drift, not label drift.** recall and precision degradation require human monitoring of analyst-labelled transactions. PSI can be stable while the model's discrimination deteriorates if fraud patterns change without distribution shift (concept drift with `P(x)` held fixed).
 

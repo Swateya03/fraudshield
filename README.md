@@ -1,15 +1,15 @@
-<p align="center"><img src="assets/banner.svg" width="100%" alt="FraudShield. A metric is only as good as its split. AUC-ROC on held-out test users over 10 generated datasets: supervised 0.906 to 0.933; PU learning with a train/test leak 0.953; PU learning with the leak fixed 0.898 to 0.930, below supervised on every dataset."></p>
+<p align="center"><img src="assets/banner.svg" width="100%" alt="FraudShield. A metric is only as good as its split. AUC-ROC on held-out test users over 10 generated synthetic datasets: supervised 0.906 to 0.933; PU learning with a train/test leak 0.953; PU learning with the leak fixed 0.898 to 0.930, below supervised on every dataset."></p>
 
 Real-time card-not-present fraud detection, with an automated drift, retrain, promote and rollback loop.
 
-XGBoost + Platt calibration · 21 features · SHAP reason codes · PSI drift detection · auto-rollback · 145 tests · synthetic data
+XGBoost + Platt calibration · 21 features · SHAP reason codes · PSI drift detection · auto-rollback · 175 tests · synthetic data
 
 ## Summary
 
 Most fraud labels arrive late or never: a transaction that is not confirmed as fraud is not confirmed as legitimate either. FraudShield scores payments in real time with a supervised XGBoost model and includes an opt-in positive-unlabelled (PU) learning path, in the style of Elkan and Noto, that treats unlabelled transactions as confidence-weighted negatives. Every metric below was re-measured on fresh clones with `scripts/verify_metrics.py` (3 runs; the synthetic data varies slightly, so ranges are shown).
 
-- $`\color{#F5B544}\textit{The PU-learning gain was a leak.}`$ Earlier versions reported PU learning at AUC-ROC 0.94. Both PU models had been fitted on the held-out labelled rows; with that fixed, PU scores a median AUC-ROC of 0.916 against 0.925 for supervised, lower on all 10 generated datasets, so supervised stays the default.
-- $`\color{#F5B544}\textit{Precise blocks, partial recall.}`$ At the BLOCK threshold (0.85), precision is 0.92–0.96 and the false-positive rate 0.4–1.1%, but recall is 0.45–0.63 (median 0.54).
+- $`\color{#F5B544}\textit{The PU-learning gain was a leak.}`$ Earlier versions reported PU learning at AUC-ROC 0.94. Both PU models had been fitted on the held-out labelled rows; with that fixed, PU scores a median AUC-ROC of 0.916 (0.898–0.930) against 0.925 (0.906–0.933) for supervised over 10 generated synthetic datasets, lower on all 10, so supervised stays the default.
+- $`\color{#F5B544}\textit{Precise blocks, partial recall.}`$ Over 10 generated synthetic datasets, at the BLOCK threshold (0.85), precision is 0.92–0.96 (median 0.94) and the false-positive rate 0.4–1.1%, but recall is 0.45–0.63 (median 0.54).
 - $`\color{#F5B544}\textit{The loop catches a bad model.}`$ A deliberately degraded model (AUC 0.68), promoted to champion, failed the health check and was flagged for automatic rollback.
 
 All results are on synthetic data and are likely optimistic for real transactions.
@@ -41,7 +41,7 @@ On the same held-out test users, with no leakage between train and test.
 <td valign="top">
 
 $`\color{#F5B544}\textit{No, once the leak is removed.}`$<br>
-PU learning scores a median AUC-ROC of 0.916 against 0.925 for supervised, lower on all 10 generated datasets, and its calibrated scores never reach the BLOCK threshold.<br>
+PU learning scores a median AUC-ROC of 0.916 (0.898–0.930) against 0.925 (0.906–0.933) for supervised over 10 generated synthetic datasets, lower on all 10, and its calibrated scores never reach the BLOCK threshold.<br>
 <sub>[Results](#results)</sub>
 
 </td>
@@ -56,7 +56,7 @@ Each run regenerates the synthetic data from scratch.
 <td valign="top">
 
 $`\color{#F5B544}\textit{By about 0.01 AUC either way.}`$<br>
-Ten generated datasets give AUC-ROC 0.910–0.933 and BLOCK precision 0.92–0.96, so the README reports medians and full ranges. A recorded seed and anchor reproduce a run exactly.<br>
+Ten generated synthetic datasets give AUC-ROC 0.910–0.933 (median 0.923) and BLOCK precision 0.92–0.96, so the README reports medians and full ranges. A recorded seed and anchor reproduce a run exactly.<br>
 <sub>[Known limitations](#known-limitations)</sub>
 
 </td>
@@ -173,7 +173,7 @@ calibrated.fit(X_cal, y_cal)
 
 ## Results
 
-All numbers are on synthetic data, measured on held-out test users that no model saw during fitting, calibration or threshold selection. Each value is the median and the full range over 10 generated datasets (seeds 1–10, all anchored at 2026-12-27 00:00 UTC), each run through `seed_data.py` → `train_model.py` → `verify_metrics.py` by `scripts/metric_sweep.py`. The same seed and anchor give identical numbers on any day.
+All numbers are on synthetic data, measured on held-out test users that no model saw during fitting, calibration or threshold selection. Each value is the median and the full range over 10 generated synthetic datasets (seeds 1–10, all anchored at 2026-12-27 00:00 UTC), each run through `seed_data.py` → `train_model.py` → `verify_metrics.py` by `scripts/metric_sweep.py`. The same seed and anchor give identical numbers on any day.
 
 ```bash
 python scripts/metric_sweep.py --seeds 1-10 --anchor-time 2026-12-27T00:00:00   # about 20 min; isolated temp stores
@@ -184,7 +184,7 @@ python scripts/verify_metrics.py      # retrains both models, writes local_store
 
 ### Supervised champion (default)
 
-| Metric | Median | Range (10 datasets) | Rollback floor | Status |
+| Metric | Median | Range (10 generated synthetic datasets) | Rollback floor | Status |
 |---|---|---|---|---|
 | AUC-ROC | **0.923** | 0.910 – 0.933 | ≥ 0.70 | `HEALTHY` |
 | AUC-PR | **0.838** | 0.820 – 0.860 | — | |
@@ -196,7 +196,7 @@ python scripts/verify_metrics.py      # retrains both models, writes local_store
 
 ### PU learning vs supervised (same test users)
 
-Median, with the range over 10 datasets in brackets.
+Median, with the range over 10 generated synthetic datasets in brackets.
 
 | Metric | Supervised | PU learning | |
 |---|---|---|---|
@@ -211,7 +211,7 @@ Median, with the range over 10 datasets in brackets.
 
 ## Decision thresholds
 
-The decision thresholds are configuration, not learned: BLOCK at 0.85 targets high precision (customer experience) and REVIEW at 0.50 targets fraud capture. Over the 10 datasets BLOCK precision is 0.92–0.96 (meets a ≥ 0.90 target on every one), while REVIEW recall is 0.75–0.80, below a 0.85 target, so a lower REVIEW threshold would be needed to reach it. Separately, training picks the F1-maximising threshold on the validation set and reports it in the model metadata.
+The decision thresholds are configuration, not learned: BLOCK at 0.85 targets high precision (customer experience) and REVIEW at 0.50 targets fraud capture. Over the 10 generated synthetic datasets BLOCK precision is 0.92–0.96 (meets a ≥ 0.90 target on every one), while REVIEW recall is 0.75–0.80, below a 0.85 target, so a lower REVIEW threshold would be needed to reach it. Separately, training picks the F1-maximising threshold on the validation set and reports it in the model metadata.
 
 **Fraud probability to decision**
 
@@ -450,7 +450,7 @@ cd dashboard && npm test                      # frontend component tests (jsdom)
 locust -f tests/locustfile.py --host http://localhost:8000   # load test
 ```
 
-Test files: `test_api.py`, `test_scoring.py`, `test_repository.py`, `test_redis_features.py`, `test_scorer_properties.py`, `test_contract.py`, `test_training_hygiene.py`, `test_api_token.py`. All pass on a fresh clone with no seeding (145 tests: 131 without Redis, plus 14 Redis tests that are skipped when Redis is not running). `tests/conftest.py` gives each test session its own temporary SQLite database, model registry and MLflow store, and points Redis at logical database 15 (`TEST_REDIS_URL` to change it), which it clears before and after the run, so tests never touch `local_store/` or your development Redis data.
+Test files: `test_api.py`, `test_scoring.py`, `test_repository.py`, `test_redis_features.py`, `test_scorer_properties.py`, `test_contract.py`, `test_training_hygiene.py`, `test_api_token.py`, `test_duplicates.py`, `test_scoring_claims.py`, `test_metric_reproducibility.py`. All pass on a fresh clone with no seeding (175 tests: 158 without Redis, plus 17 Redis tests that are skipped when Redis is not running). `tests/conftest.py` gives each test session its own temporary SQLite database, model registry and MLflow store, and points Redis at logical database 15 (`TEST_REDIS_URL` to change it), which it clears before and after the run, so tests never touch `local_store/` or your development Redis data.
 
 ## Key configuration (`.env`)
 
@@ -549,9 +549,9 @@ Two design choices follow from the results above:
 ## Known limitations
 
 - **PU learning is not better here.** with the leak fixed it scores slightly below the supervised model, and its calibrated scores stay below about 0.52, so with the configured thresholds it would never BLOCK (and REVIEW behaviour varies between runs). Keep `USE_PU_LEARNING=false` unless the thresholds are re-tuned for it.
-- **Results depend on the generated dataset.** Seeds 1–10 give 298,707–302,996 transactions and AUC-ROC 0.910–0.933, so a single run can sit about 0.01 above or below the median. The README reports medians and full ranges over 10 seeds; ten is still a small sample, so the true spread may be somewhat wider. A run is reproducible from its seed and anchor (`seed_data.py --seed S --anchor-time T`). Without `--seed`, IDs are random and results differ slightly between runs.
+- **Results depend on the generated dataset.** Seeds 1–10 (10 generated synthetic datasets) give 298,707–302,996 transactions and AUC-ROC 0.910–0.933, so a single run can sit about 0.01 above or below the median. The README reports medians and full ranges over these 10 generated synthetic datasets; ten is still a small sample, so the true spread may be somewhat wider. A run is reproducible from its seed and anchor (`seed_data.py --seed S --anchor-time T`). Without `--seed`, IDs are random and results differ slightly between runs.
 
-- **Synthetic training data.** the model has not been validated on real-world production transactions. AUC-ROC 0.910–0.933 and BLOCK precision 0.92–0.96 are measured on synthetic data and are likely optimistic. Real-world performance will differ until enough labelled chargebacks accumulate via `/v1/labels`.
+- **Synthetic training data.** the model has not been validated on real-world production transactions. AUC-ROC 0.910–0.933 and BLOCK precision 0.92–0.96 are measured on 10 generated synthetic datasets and are likely optimistic. Real-world performance will differ until enough labelled chargebacks accumulate via `/v1/labels`.
 - **Entity-grouped but not time-ordered splits.** the train/test split is grouped by `user_id` (closing entity leakage) but has no temporal boundary — no sort-then-cut on `created_at`, no `TimeSeriesSplit`. On the synthetic, roughly-stationary data this is nearly harmless, but on real data with evolving fraud, concept drift can leak across the boundary and inflate offline metrics. A temporal cutoff (train = past, test = future) should be layered on before real deployment.
 - **No hyperparameter search.** model hyperparameters (tree depth, learning rate, estimator count) are fixed sane defaults, not searched. Formal model selection (grid / random / Bayesian) isn't run; on real data the optimal settings shift with the true fraud rate and should be tuned, ideally inside the retrain loop.
 - **F1-based threshold selection vs asymmetric cost.** the training-time threshold maximises F1, which weights precision and recall equally. Fraud costs are asymmetric (a missed fraud costs more than a false decline), so the principled objective is F-beta (β > 1) or minimising expected cost directly, once real chargeback dollars are known. The configured BLOCK/REVIEW thresholds already reflect the asymmetry; the selection objective does not yet.

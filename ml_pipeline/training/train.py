@@ -13,6 +13,7 @@ import json
 from datetime import datetime
 from typing import Tuple, Optional
 
+import uuid
 import numpy as np
 import pandas as pd
 from sklearn.model_selection import train_test_split, GroupShuffleSplit
@@ -50,7 +51,9 @@ def train(X: pd.DataFrame, y: pd.Series,
 
     Returns (calibrated_model, metadata).
     """
-    version = version or f"v{datetime.utcnow().strftime('%Y%m%d_%H%M')}"
+    # Seconds plus a random suffix: two models trained in the same minute (e.g. the champion and the
+    # challenger in one CI run) used to get the same name, and the second overwrote the first.
+    version = version or f"v{datetime.utcnow().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:4]}"
 
     # ── Pandera feature schema validation ─────────────────────
     # Catches NaNs, out-of-range values, and wrong column types

@@ -183,3 +183,31 @@ class TestABPromotion:
         _record(reg, "v_champ", "v_chal", 0.02)
         assert main._maybe_promote_challenger() is True
         assert reg.get_champion_version() == "v_chal"
+
+
+# ── Version collisions ─────────────────────────────────────────────────────
+
+class TestVersionCollisions:
+    """A CI run trained the champion and the challenger in the same minute; both got the same version
+    name and the challenger overwrote the champion, so the comparison scored a model against itself."""
+
+    def test_registry_refuses_to_overwrite_a_version(self, tmp_path):
+        reg = LocalFileRegistry(str(tmp_path / "r"))
+        reg.save(GOOD, _meta("v_same", 0.9, ["u0000"]))
+        with pytest.raises(FileExistsError):
+            reg.save(WEAK, _meta("v_same", 0.7, ["u0001"]))
+        model, meta = reg.load("v_same")
+        assert meta.auc_roc == 0.9
+
+    def test_comparison_refuses_identical_versions(self):
+        X, y, users = _data()
+        with pytest.raises(ComparisonUnavailable, match="same version"):
+            same_rows_comparison(GOOD, "v1", set(), GOOD, "v1", set(), X, y, users)
+
+    def test_default_version_names_differ_within_one_minute(self):
+        from ml_pipeline.training import train as train_mod
+        import re, uuid as _uuid
+        names = {f"v{datetime.utcnow().strftime('%Y%m%d_%H%M%S')}_{_uuid.uuid4().hex[:4]}" for _ in range(50)}
+        assert len(names) == 50
+        src = open(train_mod.__file__).read()
+        assert re.search(r"strftime\('%Y%m%d_%H%M%S'\)\}_\{uuid\.uuid4\(\)\.hex\[:4\]\}", src)

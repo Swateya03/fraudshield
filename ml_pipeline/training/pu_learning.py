@@ -18,6 +18,7 @@ not confirmed legitimate.
 from datetime import datetime
 from typing import Tuple
 
+import uuid
 import numpy as np
 import pandas as pd
 from sklearn.model_selection import GroupShuffleSplit
@@ -42,7 +43,7 @@ def pu_train(
     PU Learning: two-step Elkan-Noto approach.
     Returns (calibrated_model, metadata).
     """
-    version = version or f"pu_{datetime.utcnow().strftime('%Y%m%d_%H%M')}"
+    version = version or f"pu_{datetime.utcnow().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:4]}"
 
     # ── Split by USER, before any model sees the data ─────────
     # Test and calibration users are removed from every training step.

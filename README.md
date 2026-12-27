@@ -2,7 +2,7 @@
 
 Real-time card-not-present fraud detection, with an automated drift, retrain, promote and rollback loop.
 
-XGBoost + Platt calibration · 21 features · SHAP reason codes · PSI drift detection · auto-rollback · 185 tests · synthetic data
+XGBoost + Platt calibration · 21 features · SHAP reason codes · PSI drift detection · auto-rollback · 188 tests · synthetic data
 
 ## Summary
 
@@ -457,7 +457,7 @@ cd dashboard && npm test                      # frontend component tests (jsdom)
 locust -f tests/locustfile.py --host http://localhost:8000   # load test
 ```
 
-Test files: `test_api.py`, `test_scoring.py`, `test_repository.py`, `test_redis_features.py`, `test_scorer_properties.py`, `test_contract.py`, `test_training_hygiene.py`, `test_api_token.py`, `test_duplicates.py`, `test_scoring_claims.py`, `test_metric_reproducibility.py`, `test_promotion.py`. All pass on a fresh clone with no seeding (185 tests: 168 without Redis, plus 17 Redis tests that are skipped when Redis is not running). `tests/conftest.py` gives each test session its own temporary SQLite database, model registry and MLflow store, and points Redis at logical database 15 (`TEST_REDIS_URL` to change it), which it clears before and after the run, so tests never touch `local_store/` or your development Redis data.
+Test files: `test_api.py`, `test_scoring.py`, `test_repository.py`, `test_redis_features.py`, `test_scorer_properties.py`, `test_contract.py`, `test_training_hygiene.py`, `test_api_token.py`, `test_duplicates.py`, `test_scoring_claims.py`, `test_metric_reproducibility.py`, `test_promotion.py`. All pass on a fresh clone with no seeding (188 tests: 171 without Redis, plus 17 Redis tests that are skipped when Redis is not running). `tests/conftest.py` gives each test session its own temporary SQLite database, model registry and MLflow store, and points Redis at logical database 15 (`TEST_REDIS_URL` to change it), which it clears before and after the run, so tests never touch `local_store/` or your development Redis data.
 
 ## Key configuration (`.env`)
 

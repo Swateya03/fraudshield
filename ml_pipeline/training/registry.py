@@ -66,6 +66,8 @@ class LocalFileRegistry(ModelRegistry):
 
     def save(self, model: object, metadata: ModelMetadata) -> str:
         version_dir = os.path.join(self.base_path, metadata.version)
+        if os.path.exists(os.path.join(version_dir, "model.pkl")):
+            raise FileExistsError(f"model version {metadata.version} already exists; refusing to overwrite it")
         os.makedirs(version_dir, exist_ok=True)
 
         # Save model artifact

@@ -25,6 +25,8 @@ class ComparisonUnavailable(Exception):
 def same_rows_comparison(champion_model, champion_version: str, champion_fit_users: Optional[set],
                          challenger_model, challenger_version: str, challenger_fit_users: Optional[set],
                          X: pd.DataFrame, y: pd.Series, groups: np.ndarray) -> dict:
+    if champion_version == challenger_version:
+        raise ComparisonUnavailable(f"champion and challenger are the same version ({champion_version})")
     if champion_fit_users is None:
         raise ComparisonUnavailable(f"fit users of {champion_version} are not recorded")
     if challenger_fit_users is None:

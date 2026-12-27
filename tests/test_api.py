@@ -21,6 +21,7 @@ def client():
 
     _overrides = {
         "API_TOKEN":              "test_token_123",
+        "APP_ENV":                "development",
         # Lower than production (0.85/0.50) so rule-based scores reliably hit BLOCK in CI
         "FRAUD_THRESHOLD":        0.50,
         "REVIEW_THRESHOLD":       0.20,

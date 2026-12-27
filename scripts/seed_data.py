@@ -58,7 +58,7 @@ def _wipe_old_data() -> None:
         shutil.rmtree(registry)
         console.print(f"[dim]Deleted old model registry: {registry}[/dim]")
 
-    meta_file = _PROJECT_ROOT / "local_store" / "dataset_metadata.json"
+    meta_file = Path(config.DATASET_METADATA_PATH)
     if meta_file.exists():
         meta_file.unlink()
         console.print("[dim]Deleted old dataset_metadata.json[/dim]")
@@ -75,10 +75,11 @@ def _truncate_all_tables() -> None:
     console.print("[dim]Truncated all tables[/dim]")
 
 
-def seed(base_seed: int | None = None, anchor: datetime | None = None):
+def seed(base_seed: int | None = None, anchor: datetime | None = None, n_users: int = 2000, n_days: int = 90):
     """base_seed=None keeps the original fixed generator seeds (99, 42, 43, 44, 45) and random IDs.
     With a base seed, every generator seed and every ID is derived from it. Dates are relative to `anchor`
-    (default: now); the same base seed and anchor regenerate identical data."""
+    (default: now, recorded in the metadata); the same base seed and anchor regenerate identical data.
+    n_users and n_days exist for small test datasets; the defaults are the documented dataset."""
     console.print("\n[bold cyan]FraudShield — Seed Data[/bold cyan]\n")
 
     _wipe_old_data()
@@ -96,6 +97,9 @@ def seed(base_seed: int | None = None, anchor: datetime | None = None):
     seeds = (dict(merchants=99, users=42, devices=43, transactions=44, labels=45) if base_seed is None else
              {k: base_seed * 10 + i for i, k in enumerate(("merchants", "users", "devices", "transactions", "labels", "ids"))})
     set_id_seed(seeds.get("ids"))
+    # Freeze "now" for the whole run and record it: training and verification read it back, so the
+    # same data gives the same training window on any later day.
+    anchor = anchor or datetime.utcnow().replace(microsecond=0)
     set_anchor_time(anchor)
 
     import random
@@ -124,7 +128,7 @@ def seed(base_seed: int | None = None, anchor: datetime | None = None):
 
     # 3. Generate users
     console.print("[dim]Generating users...[/dim]")
-    users = generate_users(2000, seed=seeds["users"])
+    users = generate_users(n_users, seed=seeds["users"])
     with engine.begin() as conn:
         for u in track(users, description="Inserting users"):
             conn.execute(insert(users_table).prefix_with("OR IGNORE").values(
@@ -181,7 +185,7 @@ def seed(base_seed: int | None = None, anchor: datetime | None = None):
 
     # 5. Generate transactions (labels are separate now)
     console.print("[dim]Generating 90 days of transactions...[/dim]")
-    transactions = generate_transactions(users, devices, n_days=90, seed=seeds["transactions"])
+    transactions = generate_transactions(users, devices, n_days=n_days, seed=seeds["transactions"])
     with engine.begin() as conn:
         for txn in track(transactions, description="Inserting transactions"):
             conn.execute(insert(transactions_table).prefix_with("OR IGNORE").values(
@@ -218,12 +222,12 @@ def seed(base_seed: int | None = None, anchor: datetime | None = None):
     assert r["ALL_PASS"], f"Data quality validation failed: {r}"
 
     # 8. Dataset metadata
-    meta_dir = _PROJECT_ROOT / "local_store"
-    meta_dir.mkdir(parents=True, exist_ok=True)
+    meta_path = Path(config.DATASET_METADATA_PATH)
+    meta_path.parent.mkdir(parents=True, exist_ok=True)
     meta = {
         "generated_at":   datetime.utcnow().isoformat(),
         "base_seed":      base_seed,
-        "anchor_time":    anchor.isoformat() if anchor else None,
+        "anchor_time":    anchor.isoformat(),
         "seeds":          seeds,
         "n_users":        len(users),
         "n_merchants":    len(MERCHANTS),
@@ -235,7 +239,7 @@ def seed(base_seed: int | None = None, anchor: datetime | None = None):
         "fraud_rate_in_labels_pct": r["fraud_rate_in_labels_pct"],
         "validation":     r,
     }
-    (meta_dir / "dataset_metadata.json").write_text(json.dumps(meta, indent=2, default=str))
+    meta_path.write_text(json.dumps(meta, indent=2, default=str))
 
     fraud_count = sum(1 for t in transactions if t.get("is_fraud"))
     console.print(f"\n[bold green][ok] Seed complete![/bold green]")

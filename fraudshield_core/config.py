@@ -76,6 +76,8 @@ class Config:
 
     # ── Model ─────────────────────────────────
     MODEL_REGISTRY_PATH: str   = _resolve_data_path(os.getenv("MODEL_REGISTRY_PATH", "local_store/model_registry"))
+    # Written by scripts/seed_data.py; holds the anchor time the data was generated relative to.
+    DATASET_METADATA_PATH: str = _resolve_data_path(os.getenv("DATASET_METADATA_PATH", "local_store/dataset_metadata.json"))
     CURRENT_MODEL_VERSION: str = os.getenv("CURRENT_MODEL_VERSION", "v1.0.0")
     FRAUD_THRESHOLD: float     = float(os.getenv("FRAUD_THRESHOLD", "0.85"))
     REVIEW_THRESHOLD: float    = float(os.getenv("REVIEW_THRESHOLD", "0.50"))

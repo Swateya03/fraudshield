@@ -57,7 +57,7 @@ def pu_test_users(X, y, groups, is_labeled):
     return set(gl[te])  # same split as ml_pipeline/training/pu_learning.py
 
 
-def main():
+def compute_metrics() -> dict:
     X, y, groups = build_training_dataset()
     std_model, _ = train(X, y, groups=groups, version="verify_standard")
     Xf, yf, gf, lab = build_full_dataset()
@@ -81,6 +81,11 @@ def main():
         "thresholds": {"block": BLOCK, "review": REVIEW},
         "note": "synthetic data; test users never used for fitting, calibration or threshold choice",
     }
+    return res
+
+
+def main():
+    res = compute_metrics()
     out = Path(sys.argv[sys.argv.index("--output") + 1]) if "--output" in sys.argv else Path("local_store/verified_metrics.json")
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(res, indent=2))

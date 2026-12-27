@@ -7,7 +7,7 @@ metric the README quotes, the median and the full range (min–max) over the run
     python scripts/metric_sweep.py --seeds 1-10 --out sweep_results/
 
 Each run gets its own temporary database, model registry and MLflow store, so local_store/fraud.db and
-your development models are not touched. (seed_data.py still writes local_store/dataset_metadata.json.)
+your development models are not touched.
 Per-seed JSON from verify_metrics.py and a summary.json/summary.md are written to --out.
 All numbers are on synthetic data.
 """
@@ -70,6 +70,7 @@ def one_seed(seed, out_dir, anchor):
                DB_URL=f"sqlite:///{(tmp / 'fraud.db').as_posix()}",
                MODEL_REGISTRY_PATH=str(tmp / "registry"),
                MLFLOW_TRACKING_URI=f"sqlite:///{(tmp / 'mlflow.db').as_posix()}",  # works on MLflow 2 and 3
+               DATASET_METADATA_PATH=str(tmp / "dataset_metadata.json"),
                MLFLOW_DISABLE_TELEMETRY="true",
                PYTHONHASHSEED="0",
                PYTHONPATH=str(ROOT))  # this checkout, even if another one is pip-installed

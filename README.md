@@ -2,7 +2,7 @@
 
 Real-time card-not-present fraud detection, with an automated drift, retrain, promote and rollback loop.
 
-XGBoost + Platt calibration · 21 features · SHAP reason codes · PSI drift detection · auto-rollback · 103 tests · synthetic data
+XGBoost + Platt calibration · 21 features · SHAP reason codes · PSI drift detection · auto-rollback · 145 tests · synthetic data
 
 ## Summary
 
@@ -92,7 +92,7 @@ A copy with AUC 0.68 failed the offline floor (0.70), and a dry run of the rollb
 ## Setup
 
 ```bash
-cp .env.example .env          # set API_TOKEN before non-dev use
+cp .env.example .env          # APP_ENV=development; set a strong API_TOKEN for anything else
 
 python -m venv .venv
 source .venv/bin/activate     # Windows: .venv\Scripts\activate
@@ -235,7 +235,7 @@ The exact 21 features are in `FeatureVector.FEATURE_NAMES` (`fraudshield_core/mo
 
 ## API reference
 
-All endpoints except `/health*` and `/metrics` require `Authorization: Bearer <API_TOKEN>`.
+All endpoints except `/health*` and `/metrics` require `Authorization: Bearer <API_TOKEN>`. Outside `APP_ENV=development` the token must be at least 32 characters and not one of the defaults in this repo, or the API will not start. Generate one with `python -c "import secrets; print(secrets.token_urlsafe(32))"`.
 
 Rate limit: **300 req/min per token** (100/sec burst; configurable via `RATE_LIMIT_PER_SECOND`). Response headers `X-RateLimit-*` show remaining budget.
 
@@ -444,7 +444,7 @@ cd dashboard && npm test                      # frontend component tests (jsdom)
 locust -f tests/locustfile.py --host http://localhost:8000   # load test
 ```
 
-Test files: `test_api.py`, `test_scoring.py`, `test_repository.py`, `test_redis_features.py`, `test_scorer_properties.py`, `test_contract.py`, `test_training_hygiene.py`. All pass on a fresh clone with no seeding (103 tests: 89 without Redis, plus 14 Redis tests that are skipped when Redis is not running). `tests/conftest.py` gives each test session its own temporary SQLite database, model registry and MLflow store, and points Redis at logical database 15 (`TEST_REDIS_URL` to change it), which it clears before and after the run, so tests never touch `local_store/` or your development Redis data.
+Test files: `test_api.py`, `test_scoring.py`, `test_repository.py`, `test_redis_features.py`, `test_scorer_properties.py`, `test_contract.py`, `test_training_hygiene.py`, `test_api_token.py`. All pass on a fresh clone with no seeding (145 tests: 131 without Redis, plus 14 Redis tests that are skipped when Redis is not running). `tests/conftest.py` gives each test session its own temporary SQLite database, model registry and MLflow store, and points Redis at logical database 15 (`TEST_REDIS_URL` to change it), which it clears before and after the run, so tests never touch `local_store/` or your development Redis data.
 
 ## Key configuration (`.env`)
 
@@ -454,6 +454,7 @@ Test files: `test_api.py`, `test_scoring.py`, `test_repository.py`, `test_redis_
 | Variable | Default | Effect |
 |---|---|---|
 | `API_TOKEN` | `dev_token_...` | Bearer token for all API calls |
+| `APP_ENV` | `production` | `development` relaxes the token check. Any other value, or unset, makes the API refuse to start (and answer 503) if `API_TOKEN` is empty, a default from this repo, or shorter than 32 characters. `.env.example` sets `development` for local use |
 | `FRAUD_THRESHOLD` | `0.85` | Score ≥ this → block |
 | `REVIEW_THRESHOLD` | `0.50` | Score ≥ this → review |
 | `RATE_LIMIT_PER_SECOND` | `100` | Per-second burst limit (≈ 300/min per token sustained) |

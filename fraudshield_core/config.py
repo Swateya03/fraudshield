@@ -59,6 +59,9 @@ class Config:
     REDIS_TTL_IDEMPOTENCY: int = int(os.getenv("REDIS_TTL_IDEMPOTENCY", "86400"))
 
     # ── API ───────────────────────────────────
+    # "development" relaxes the API_TOKEN checks in fraudshield_core/api_token.py. Anything else,
+    # including unset, is treated as production: the API will not start with a weak or default token.
+    APP_ENV: str          = os.getenv("APP_ENV", "production").strip().lower()
     API_HOST: str         = os.getenv("API_HOST", "0.0.0.0")
     API_PORT: int         = int(os.getenv("API_PORT", "8000"))
     API_TOKEN: str        = os.getenv("API_TOKEN", "dev_token_fraudshield_local_only")

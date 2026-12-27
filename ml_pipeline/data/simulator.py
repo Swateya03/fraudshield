@@ -34,6 +34,35 @@ from typing import Any
 
 from faker import Faker
 
+# IDs: random uuid4 by default. set_id_seed(n) makes them reproducible (scripts/seed_data.py --seed). The split in training is by user ID,
+# so unseeded IDs alone change which users land in the test set from run to run.
+_ID_RNG: random.Random | None = None
+
+
+def set_id_seed(seed: int | None) -> None:
+    global _ID_RNG
+    _ID_RNG = None if seed is None else random.Random(seed)
+
+
+# Dates are generated relative to "now". set_anchor_time(dt) fixes that moment, so a recorded seed plus
+# a recorded anchor regenerates exactly the same data; None means the real clock (default).
+_ANCHOR: datetime | None = None
+
+
+def set_anchor_time(anchor: datetime | None) -> None:
+    global _ANCHOR
+    _ANCHOR = anchor
+
+
+def _utcnow() -> datetime:
+    return _ANCHOR if _ANCHOR is not None else datetime.utcnow()
+
+
+def _new_uuid() -> uuid.UUID:
+    if _ID_RNG is None:
+        return uuid.uuid4()
+    return uuid.UUID(int=_ID_RNG.getrandbits(128), version=4)
+
 # ── Constants — shared with dataset.py and rule_based.py ─────────────────────
 
 FRAUD_IPS = ("185.220.101.5", "185.220.101.6", "192.42.116.16",
@@ -181,7 +210,7 @@ def generate_users(n: int, seed: int = 42) -> list[dict[str, Any]]:
     fake = Faker("en_IN")
     fake.seed_instance(seed)
     users: list[dict[str, Any]] = []
-    now = datetime.utcnow().replace(microsecond=0)
+    now = _utcnow().replace(microsecond=0)
 
     _TRAIT_PROBS = [
         ("night_owl",     0.08),
@@ -192,7 +221,7 @@ def generate_users(n: int, seed: int = 42) -> list[dict[str, Any]]:
     ]
 
     for _ in range(n):
-        uid         = f"u_{uuid.uuid4().hex[:10]}"
+        uid         = f"u_{_new_uuid().hex[:10]}"
         created     = now - timedelta(days=rng.randint(30, 420))
         risk        = rng.choices(
             ["low", "medium", "high", "blocked"],
@@ -244,7 +273,7 @@ def generate_devices(users: list[dict[str, Any]], seed: int = 43) -> list[dict[s
             first = created_user + timedelta(
                 days=rng.randint(0, 7), hours=rng.randint(0, 20)
             )
-            last  = datetime.utcnow().replace(microsecond=0) - timedelta(
+            last  = _utcnow().replace(microsecond=0) - timedelta(
                 days=rng.randint(0, 14), hours=rng.randint(0, 12)
             )
             if last < first:
@@ -252,7 +281,7 @@ def generate_devices(users: list[dict[str, Any]], seed: int = 43) -> list[dict[s
 
             dtype, os_name, browser = rng.choices(_DEVICE_PROFILES, weights=_DEVICE_WEIGHTS)[0]
             devices.append({
-                "id":            f"d_{uuid.uuid4().hex[:12]}",
+                "id":            f"d_{_new_uuid().hex[:12]}",
                 "user_id":       u["id"],
                 "device_type":   dtype,
                 "os":            os_name,
@@ -299,11 +328,11 @@ def _make_fraudulent_transaction(
     amount = round(min(max(avg * raw_mult, 1.0), 200_000.0), 2)
 
     if use_new_device:
-        device_id = f"d_fraud_{uuid.uuid4().hex[:12]}"
+        device_id = f"d_fraud_{_new_uuid().hex[:12]}"
     elif devices:
         device_id = r.choice(devices)["id"]
     else:
-        device_id = f"d_fraud_{uuid.uuid4().hex[:12]}"
+        device_id = f"d_fraud_{_new_uuid().hex[:12]}"
 
     ip_address = r.choice(FRAUD_IPS) if use_tor_ip else _legit_ip(r)
 
@@ -321,7 +350,7 @@ def _make_fraudulent_transaction(
                     second=r.randint(0, 59), microsecond=0)
 
     return {
-        "id":          str(uuid.uuid4()),
+        "id":          str(_new_uuid()),
         "user_id":     user["id"],
         "merchant_id": merchant_id,
         "device_id":   device_id,
@@ -358,7 +387,7 @@ def _make_legitimate_transaction(
     amount  = round(max(clip_min, min(raw, avg * clip_max_mult)), 2)
     mid     = r.choice(_LEGIT_MERCHANT_IDS)
     hour    = r.choices(range(24), weights=_DAYTIME_WEIGHTS)[0]
-    device_id  = r.choice(devices)["id"] if devices else f"d_legit_{uuid.uuid4().hex[:12]}"
+    device_id  = r.choice(devices)["id"] if devices else f"d_legit_{_new_uuid().hex[:12]}"
     ip_address = _legit_ip(r)
 
     # Layer 1: Trait-driven persistent noise
@@ -369,14 +398,14 @@ def _make_legitimate_transaction(
     if "high_roller" in traits and r.random() < 0.30:
         amount = round(min(avg * r.uniform(3.0, 10.0), 200_000.0), 2)
     if "device_hopper" in traits and r.random() < 0.25:
-        device_id = f"d_new_{uuid.uuid4().hex[:12]}"
+        device_id = f"d_new_{_new_uuid().hex[:12]}"
     if "crypto_user" in traits and r.random() < 0.30:
         mid = r.choice(_FRAUD_MERCHANT_IDS)
 
     # Layer 2: Random single-signal noise (~6 %)
     roll = r.random()
     if roll < 0.015:
-        device_id = f"d_new_{uuid.uuid4().hex[:12]}"
+        device_id = f"d_new_{_new_uuid().hex[:12]}"
     elif roll < 0.03:
         hour = r.choice([0, 1, 2, 3, 4])
     elif roll < 0.045:
@@ -388,13 +417,13 @@ def _make_legitimate_transaction(
     if r.random() < 0.03:
         combo = r.choice(["dev_amount", "night_merchant", "dev_night", "amount_merchant"])
         if combo == "dev_amount":
-            device_id = f"d_new_{uuid.uuid4().hex[:12]}"
+            device_id = f"d_new_{_new_uuid().hex[:12]}"
             amount = round(min(avg * r.uniform(4.0, 9.0), 200_000.0), 2)
         elif combo == "night_merchant":
             hour = r.choice([0, 1, 2, 3, 4])
             mid = r.choice(_FRAUD_MERCHANT_IDS)
         elif combo == "dev_night":
-            device_id = f"d_new_{uuid.uuid4().hex[:12]}"
+            device_id = f"d_new_{_new_uuid().hex[:12]}"
             hour = r.choice([0, 1, 2, 3, 4])
         elif combo == "amount_merchant":
             amount = round(min(avg * r.uniform(4.0, 12.0), 200_000.0), 2)
@@ -403,7 +432,7 @@ def _make_legitimate_transaction(
     ts = at.replace(hour=hour, minute=r.randint(0, 59),
                     second=r.randint(0, 59), microsecond=0)
     return {
-        "id":          str(uuid.uuid4()),
+        "id":          str(_new_uuid()),
         "user_id":     user["id"],
         "merchant_id": mid,
         "device_id":   device_id,
@@ -435,7 +464,7 @@ def generate_transactions(
     for d in devices:
         by_user[d["user_id"]].append(d)
 
-    end   = datetime.utcnow().replace(microsecond=0)
+    end   = _utcnow().replace(microsecond=0)
     start = end - timedelta(days=n_days)
 
     transactions: list[dict[str, Any]] = []
@@ -514,7 +543,7 @@ def generate_labels(
         delay = rng.randint(5, 45) if is_fraud else rng.randint(1, 7)
         ts = datetime.fromisoformat(txn["created_at"])
         labels.append({
-            "id":             str(uuid.uuid4()),
+            "id":             str(_new_uuid()),
             "transaction_id": txn["id"],
             "is_fraud":       is_fraud,
             "label_source":   "chargeback" if is_fraud else "manual_review",

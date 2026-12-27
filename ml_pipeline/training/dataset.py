@@ -6,12 +6,15 @@ Point-in-time correct features (no temporal leakage).
 """
 
 from datetime import datetime, timedelta
+from pathlib import Path
 from sqlalchemy import text
-from typing import Tuple
+from typing import Optional, Tuple
+import json
 import math
 import pandas as pd
 import numpy as np
 
+from fraudshield_core.config import config
 from fraudshield_core.db import get_engine
 from fraudshield_core.models import FeatureVector
 
@@ -138,6 +141,30 @@ _BASE_SQL = """
 """
 
 
+def recorded_anchor() -> Optional[datetime]:
+    """The anchor time scripts/seed_data.py generated the data relative to, if recorded."""
+    path = Path(config.DATASET_METADATA_PATH)
+    try:
+        value = json.loads(path.read_text(encoding="utf-8")).get("anchor_time")
+    except (OSError, ValueError):
+        return None
+    return datetime.fromisoformat(value) if value else None
+
+
+def default_window_end(engine) -> datetime:
+    """End of the default 90-day training window, independent of the wall clock.
+
+    The later of the recorded anchor and the newest transaction: with only seeded data this is the
+    anchor, so the same seed and anchor give the same window on any day; transactions added after
+    seeding (live scoring, drift injection) are still included. Falls back to the clock only for an
+    empty database with no recorded anchor, where there is nothing to train on anyway.
+    """
+    with engine.connect() as conn:
+        newest = conn.execute(text("SELECT MAX(created_at) FROM transactions")).scalar()
+    candidates = [t for t in (recorded_anchor(), pd.to_datetime(newest).to_pydatetime() if newest else None) if t]
+    return max(candidates) if candidates else datetime.utcnow()
+
+
 def build_training_dataset(from_date: datetime = None,
                             to_date:   datetime = None) -> Tuple[pd.DataFrame, pd.Series, np.ndarray]:
     """
@@ -174,7 +201,7 @@ def build_full_dataset(from_date: datetime = None,
     is_labeled = True where a fraud_labels row exists.
     """
     engine = get_engine()
-    if to_date   is None: to_date   = datetime.utcnow()
+    if to_date   is None: to_date   = default_window_end(engine)
     if from_date is None: from_date = to_date - timedelta(days=90)
 
     query = text(_BASE_SQL + """,

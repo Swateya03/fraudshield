@@ -18,7 +18,7 @@ from fraudshield_core.models import (
 )
 from fraud_api.repository.base import (
     UserRepository, TransactionRepository,
-    FraudScoreRepository, FraudLabelRepository
+    FraudScoreRepository, FraudLabelRepository, ScoringClaimRepository,
 )
 
 
@@ -90,11 +90,36 @@ class InMemoryFraudScoreRepository(FraudScoreRepository):
     def __init__(self):
         self._scores: Dict[str, FraudScore] = {}
 
-    def save(self, score: FraudScore) -> None:
+    def save(self, score: FraudScore) -> bool:
+        if score.transaction_id in self._scores:
+            return False
         self._scores[score.transaction_id] = score
+        return True
 
     def get_by_transaction_id(self, tid: str) -> Optional[FraudScore]:
         return self._scores.get(tid)
+
+
+class InMemoryScoringClaimRepository(ScoringClaimRepository):
+
+    def __init__(self):
+        self._claims: Dict[str, tuple] = {}
+        self._lock = threading.Lock()
+
+    def acquire(self, transaction_id: str, owner: str, stale_after_s: float) -> bool:
+        from datetime import timedelta
+        now = datetime.utcnow()
+        with self._lock:
+            held = self._claims.get(transaction_id)
+            if held is None or held[1] < now - timedelta(seconds=stale_after_s):
+                self._claims[transaction_id] = (owner, now)
+                return True
+            return False
+
+    def release(self, transaction_id: str, owner: str) -> None:
+        with self._lock:
+            if self._claims.get(transaction_id, (None,))[0] == owner:
+                del self._claims[transaction_id]
 
 
 class InMemoryFraudLabelRepository(FraudLabelRepository):

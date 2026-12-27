@@ -81,11 +81,26 @@ class TransactionRepository(ABC):
 class FraudScoreRepository(ABC):
 
     @abstractmethod
-    def save(self, score: FraudScore) -> None:
+    def save(self, score: FraudScore) -> bool:
         ...
 
     @abstractmethod
     def get_by_transaction_id(self, transaction_id: str) -> Optional[FraudScore]:
+        ...
+
+
+class ScoringClaimRepository(ABC):
+
+    @abstractmethod
+    def acquire(self, transaction_id: str, owner: str, stale_after_s: float) -> bool:
+        """Claim the right to score transaction_id. True if this owner now holds the claim: either no
+        claim existed, or the existing one is older than stale_after_s (taken over). Atomic: of several
+        simultaneous callers at most one gets True."""
+        ...
+
+    @abstractmethod
+    def release(self, transaction_id: str, owner: str) -> None:
+        """Drop the claim if this owner still holds it."""
         ...
 
 

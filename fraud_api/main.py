@@ -83,6 +83,7 @@ from fraud_api.repository.sqlite_repo import (
     SQLiteFraudScoreRepository,
     SQLiteFraudLabelRepository,
     SQLiteMerchantRepository,
+    SQLiteScoringClaimRepository,
 )
 
 # ── Scoring ──────────────────────────────────
@@ -189,6 +190,7 @@ txn_repo      = SQLiteTransactionRepository(engine)
 score_repo    = SQLiteFraudScoreRepository(engine)
 label_repo    = SQLiteFraudLabelRepository(engine)
 merchant_repo = SQLiteMerchantRepository(engine)
+claim_repo    = SQLiteScoringClaimRepository(engine)
 publisher     = InMemoryPublisher()
 scorer        = FraudScorer(_strategy)
 if _challenger_strategy:
@@ -207,6 +209,7 @@ service = FraudService(
     feature_builder = feat_builder,
     publisher       = publisher,
     merchant_repo   = merchant_repo,
+    claim_repo      = claim_repo,
 )
 
 
@@ -907,11 +910,11 @@ async def set_ab_routing(
 
 _DUPLICATE_409 = {409: {
     "description": "transaction_id already recorded with different details (TRANSACTION_ID_CONFLICT), "
-                   "or recorded without a stored decision (TRANSACTION_PENDING)",
+                   "or another request is still scoring it (TRANSACTION_PENDING; retry shortly)",
     "content": _ERROR_BODY}}
 
 _CONFLICT_MSG = "transaction_id already recorded with different details"
-_PENDING_MSG = "transaction_id already recorded but has no stored decision"
+_PENDING_MSG = "another request is still scoring this transaction_id; retry shortly"
 
 
 @app.post("/v1/transactions/score", response_model=ScoreResponse, responses=_DUPLICATE_409)
@@ -1070,7 +1073,8 @@ async def score_batch(
                 ip_address  = txn_req.ip_address,
                 created_at  = datetime.utcnow(),
             )
-            fraud_score = await asyncio.to_thread(service.process, txn, dry_run=txn_req.dry_run, serving_version=_serving_version, challenger_version=_challenger_version)
+            # wait_s=0: a batch never waits on another request's claim; such an item reports TRANSACTION_PENDING.
+            fraud_score = await asyncio.to_thread(service.process, txn, dry_run=txn_req.dry_run, serving_version=_serving_version, challenger_version=_challenger_version, wait_s=0)
             if not fraud_score.replayed:
                 record_score(decision=fraud_score.decision.value, strategy=scorer.strategy_name,
                              score=fraud_score.score, latency_ms=fraud_score.latency_ms,

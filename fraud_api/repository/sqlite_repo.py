@@ -26,12 +26,13 @@ from fraudshield_core.models import (
 from fraudshield_core.db import (
     get_engine,
     users_table, merchants_table, transactions_table, fraud_scores_table,
-    fraud_labels_table, user_risk_history_table, devices_table, fraud_label_history_table
+    fraud_labels_table, user_risk_history_table, devices_table, fraud_label_history_table,
+    scoring_claims_table
 )
 from fraud_api.repository.base import (
     UserRepository, TransactionRepository,
     FraudScoreRepository, FraudLabelRepository,
-    MerchantRepository,
+    MerchantRepository, ScoringClaimRepository,
 )
 
 
@@ -231,10 +232,11 @@ class SQLiteFraudScoreRepository(FraudScoreRepository):
     def __init__(self, engine: Engine = None):
         self.engine = engine or get_engine()
 
-    def save(self, score: FraudScore) -> None:
+    def save(self, score: FraudScore) -> bool:
+        """Insert the score. Returns False, writing nothing, if a score for this transaction exists."""
         with self.engine.begin() as conn:
-            conn.execute(
-                insert(fraud_scores_table).values(
+            result = conn.execute(
+                insert(fraud_scores_table).prefix_with("OR IGNORE").values(
                     id             = score.id,
                     transaction_id = score.transaction_id,
                     score          = score.score,
@@ -247,6 +249,7 @@ class SQLiteFraudScoreRepository(FraudScoreRepository):
                     ab_variant     = score.ab_variant,
                 )
             )
+        return result.rowcount == 1
 
     def get_by_transaction_id(self, transaction_id: str) -> Optional[FraudScore]:
         with self.engine.connect() as conn:
@@ -268,6 +271,32 @@ class SQLiteFraudScoreRepository(FraudScoreRepository):
             scored_at      = row.scored_at,
             ab_variant     = getattr(row, 'ab_variant', 'champion') or 'champion',
         )
+
+
+class SQLiteScoringClaimRepository(ScoringClaimRepository):
+
+    def __init__(self, engine: Engine = None):
+        self.engine = engine or get_engine()
+
+    def acquire(self, transaction_id: str, owner: str, stale_after_s: float) -> bool:
+        now = datetime.utcnow()
+        with self.engine.begin() as conn:
+            if conn.execute(insert(scoring_claims_table).prefix_with("OR IGNORE").values(
+                    transaction_id=transaction_id, owner=owner, claimed_at=now)).rowcount == 1:
+                return True
+            # Conditional takeover of a stale claim: one UPDATE, so only one caller can match.
+            return conn.execute(
+                update(scoring_claims_table)
+                .where(and_(scoring_claims_table.c.transaction_id == transaction_id,
+                            scoring_claims_table.c.claimed_at < now - timedelta(seconds=stale_after_s)))
+                .values(owner=owner, claimed_at=now)
+            ).rowcount == 1
+
+    def release(self, transaction_id: str, owner: str) -> None:
+        with self.engine.begin() as conn:
+            conn.execute(scoring_claims_table.delete().where(and_(
+                scoring_claims_table.c.transaction_id == transaction_id,
+                scoring_claims_table.c.owner == owner)))
 
 
 class SQLiteFraudLabelRepository(FraudLabelRepository):

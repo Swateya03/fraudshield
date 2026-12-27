@@ -90,19 +90,20 @@ class TestScoreDuplicates:
         assert r.status_code == 200
         assert _count(fraud_scores_table, t["transaction_id"]) == 1
 
-    def test_recorded_without_decision_is_409_pending(self, client, monkeypatch):
+    def test_recorded_without_decision_is_scored(self, client):
+        """A stored transaction with no decision (e.g. seeded data) is scored, as on main."""
         t = _txn()
-        with main.engine.begin() as c:   # a transaction stored with no score (e.g. seeded data)
+        with main.engine.begin() as c:
             c.execute(transactions_table.insert().values(
                 id=t["transaction_id"], user_id=t["user_id"], merchant_id=t["merchant_id"],
                 device_id=None, amount=t["amount"], currency=t["currency"], channel=t["channel"],
                 ip_address=t["ip_address"], created_at=main.datetime.utcnow()))
-        monkeypatch.setattr(main.service, "_stored_result",
-                            lambda txn, wait_s=0.1, poll_s=0.02, f=main.service._stored_result: f(txn, wait_s, poll_s))
         r = client.post("/v1/transactions/score", json=t, headers=H)
-        assert r.status_code == 409
-        assert r.json()["detail"]["error"]["code"] == "TRANSACTION_PENDING"
-        assert _count(fraud_scores_table, t["transaction_id"]) == 0
+        assert r.status_code == 200 and r.headers.get("X-Duplicate-Replay") is None
+        assert _count(fraud_scores_table, t["transaction_id"]) == 1
+        again = client.post("/v1/transactions/score", json=t, headers=H)
+        assert again.headers.get("X-Duplicate-Replay") == "true"
+        assert again.json()["decision"] == r.json()["decision"]
 
     def test_simultaneous_same_details(self, client):
         t = _txn(user_id=f"u-{uuid.uuid4().hex[:8]}")

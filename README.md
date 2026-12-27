@@ -310,9 +310,10 @@ curl -X POST http://localhost:8000/v1/transactions/score \
   }'
 ```
 
-- `"dry_run": true` scores without persisting or appearing in the Live Feed.
+- `"dry_run": true` scores without persisting, counting toward velocity, or appearing in the Live Feed.
 - An `Idempotency-Key: <key>` header makes the same key return the cached response (24 h Redis TTL).
-- A repeated `transaction_id` with the same details returns the stored decision (header `X-Duplicate-Replay: true`) and writes nothing new. With different details it returns 409 `TRANSACTION_ID_CONFLICT`. Batch requests apply the same rule per item and report errors as codes, never exception text.
+- A repeated `transaction_id` with the same details returns the stored decision (header `X-Duplicate-Replay: true`) and writes nothing new. With different details it returns 409 `TRANSACTION_ID_CONFLICT`. A stored transaction without a decision (for example seeded data) is scored. Batch requests apply the same rules per item and report errors as codes, never exception text.
+- One request scores a transaction at a time (a claim in `scoring_claims`). If scoring fails, the claim is released and a retry scores it; a claim left by a crashed process is taken over after 30 s by exactly one request. A request that finds another one still scoring waits up to 3 s for its decision, then returns 409 `TRANSACTION_PENDING` (batch items do not wait). Velocity counts each transaction once, after its decision is saved.
 - `POST /v1/labels` with the value already stored returns `"status": "unchanged"`. A different value updates the label and keeps the old value, its time and its source in `fraud_label_history`.
 - All amounts are normalised to INR before feature computation (`FX_USD`, `FX_EUR` in `.env`).
 

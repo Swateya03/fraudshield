@@ -211,7 +211,7 @@ Median, with the range over 10 datasets in brackets.
 
 ## Decision thresholds
 
-The deployed thresholds are configuration, not learned: BLOCK at 0.85 targets high precision (customer experience) and REVIEW at 0.50 targets fraud capture. Over the 10 datasets BLOCK precision is 0.92–0.96 (meets a ≥ 0.90 target on every one), while REVIEW recall is 0.75–0.80, below a 0.85 target, so a lower REVIEW threshold would be needed to reach it. Separately, training picks the F1-maximising threshold on the validation set and reports it in the model metadata.
+The decision thresholds are configuration, not learned: BLOCK at 0.85 targets high precision (customer experience) and REVIEW at 0.50 targets fraud capture. Over the 10 datasets BLOCK precision is 0.92–0.96 (meets a ≥ 0.90 target on every one), while REVIEW recall is 0.75–0.80, below a 0.85 target, so a lower REVIEW threshold would be needed to reach it. Separately, training picks the F1-maximising threshold on the validation set and reports it in the model metadata.
 
 **Fraud probability to decision**
 
@@ -221,7 +221,7 @@ The deployed thresholds are configuration, not learned: BLOCK at 0.85 targets hi
                   Review floor           Block floor
 ```
 
-Both thresholds are set by environment variables (`FRAUD_THRESHOLD`, `REVIEW_THRESHOLD`), so they can be adjusted without redeployment as the model is retrained on production labels.
+Both thresholds are set by environment variables (`FRAUD_THRESHOLD`, `REVIEW_THRESHOLD`), so they can be adjusted without code changes as the model is retrained on new labels.
 
 ## Features (21)
 
@@ -289,8 +289,8 @@ Rate limit: **300 req/min per token** (100/sec burst; configurable via `RATE_LIM
 | `POST` | `/v1/labels` | Submit or change a fraud label (chargeback / human review); changes are kept in `fraud_label_history` |
 | `GET` | `/v1/dashboard/stats` | 24-hour scoring summary |
 | `GET` | `/health` | Deep check — DB + Redis + model; returns `ok` or `degraded` |
-| `GET` | `/health/live` | K8s liveness probe — 200 while process is alive |
-| `GET` | `/health/ready` | K8s readiness probe — 503 if DB / Redis / model not ready |
+| `GET` | `/health/live` | Liveness check — 200 while the process is alive |
+| `GET` | `/health/ready` | Readiness check — 503 if DB / Redis / model not ready |
 | `GET` | `/metrics` | Prometheus scrape endpoint |
 
 ### Score a transaction
@@ -385,7 +385,6 @@ python scripts/auto_rollback.py --dry-run        # evaluate without rolling back
 | `test.yml` | Every push / PR | pytest + Redis integration tests |
 | `retrain_loop.yml` | Daily 02:00 UTC + manual | Seed → train → compare → promote; uploads model registry artifact |
 | `auto_rollback.yml` | After retrain + manual | Downloads artifact, runs offline + online health check, rolls back on failure |
-| `deploy.yml` | Manual | Build + deploy to target environment |
 
 ### Auto-retrain via the drift API
 
@@ -487,14 +486,14 @@ Test files: `test_api.py`, `test_scoring.py`, `test_repository.py`, `test_redis_
 
 </details>
 
-## Production features
+## Production-style features
 
-Already built:
+Built and tested (locally and in CI); the project is not deployed anywhere:
 
 - **Idempotency.** `Idempotency-Key` header deduplicates scoring requests in Redis (24h TTL). Safe to retry on network failure.
 - **SCD Type-2 Audit Trail.** Every analyst override to `user_risk_tier` is append-only — full history queryable via `/v1/users/{id}/history`.
 - **Hot Model Reload.** `POST /v1/model/reload` promotes a new champion without restarting. Zero-downtime model updates.
-- **K8s Health Probes.** `/health/live` (liveness) and `/health/ready` (readiness) return correct HTTP codes — drop-in for Kubernetes.
+- **Health checks.** `/health/live` (liveness) and `/health/ready` (readiness) return the HTTP codes an orchestrator such as Kubernetes expects.
 - **Rate Limiting.** 300 req/min per token with `X-RateLimit-*` response headers. `429` with Retry-After on breach.
 - **Property-Based Tests.** Hypothesis generates 100 random feature vectors and asserts scoring invariants — score always in [0,1], decision always consistent.
 - **OpenTelemetry.** Distributed tracing to Jaeger when `OTEL_EXPORTER_OTLP_ENDPOINT` is set. Zero-overhead when unset.
@@ -502,7 +501,7 @@ Already built:
 
 ## Path to production
 
-Each swap is one line in `main.py`; only infrastructure bindings change, not business logic:
+Not built. The repository and event-publisher interfaces keep business logic separate from infrastructure, so these parts could be swapped without changing it. Of the right-hand column, only `RedisStreamsPublisher` exists in the code today:
 
 | Component | MVP | | Production |
 |---|---|---|---|
@@ -549,14 +548,15 @@ Two design choices follow from the results above:
 
 ## Known limitations
 
-- **PU learning is not better here.** with the leak fixed it scores slightly below the supervised model, and its calibrated scores stay below about 0.52, so with the deployed thresholds it would never BLOCK (and REVIEW behaviour varies between runs). Keep `USE_PU_LEARNING=false` unless the thresholds are re-tuned for it.
+- **PU learning is not better here.** with the leak fixed it scores slightly below the supervised model, and its calibrated scores stay below about 0.52, so with the configured thresholds it would never BLOCK (and REVIEW behaviour varies between runs). Keep `USE_PU_LEARNING=false` unless the thresholds are re-tuned for it.
 - **Results depend on the generated dataset.** Seeds 1–10 give 298,707–302,996 transactions and AUC-ROC 0.910–0.933, so a single run can sit about 0.01 above or below the median. The README reports medians and full ranges over 10 seeds; ten is still a small sample, so the true spread may be somewhat wider. A run is reproducible from its seed and anchor (`seed_data.py --seed S --anchor-time T`). Without `--seed`, IDs are random and results differ slightly between runs.
 
 - **Synthetic training data.** the model has not been validated on real-world production transactions. AUC-ROC 0.910–0.933 and BLOCK precision 0.92–0.96 are measured on synthetic data and are likely optimistic. Real-world performance will differ until enough labelled chargebacks accumulate via `/v1/labels`.
 - **Entity-grouped but not time-ordered splits.** the train/test split is grouped by `user_id` (closing entity leakage) but has no temporal boundary — no sort-then-cut on `created_at`, no `TimeSeriesSplit`. On the synthetic, roughly-stationary data this is nearly harmless, but on real data with evolving fraud, concept drift can leak across the boundary and inflate offline metrics. A temporal cutoff (train = past, test = future) should be layered on before real deployment.
 - **No hyperparameter search.** model hyperparameters (tree depth, learning rate, estimator count) are fixed sane defaults, not searched. Formal model selection (grid / random / Bayesian) isn't run; on real data the optimal settings shift with the true fraud rate and should be tuned, ideally inside the retrain loop.
-- **F1-based threshold selection vs asymmetric cost.** the training-time threshold maximises F1, which weights precision and recall equally. Fraud costs are asymmetric (a missed fraud costs more than a false decline), so the principled objective is F-beta (β > 1) or minimising expected cost directly, once real chargeback dollars are known. The deployed BLOCK/REVIEW thresholds already reflect the asymmetry; the selection objective does not yet.
+- **F1-based threshold selection vs asymmetric cost.** the training-time threshold maximises F1, which weights precision and recall equally. Fraud costs are asymmetric (a missed fraud costs more than a false decline), so the principled objective is F-beta (β > 1) or minimising expected cost directly, once real chargeback dollars are known. The configured BLOCK/REVIEW thresholds already reflect the asymmetry; the selection objective does not yet.
 - **Static FX rates.** currency normalisation uses fixed exchange rates (`FX_USD`, `FX_EUR` env vars). Stale rates introduce a systematic amount bias in INR-normalised features, particularly `amount_zscore`.
+- **There is no deployment pipeline.** The API has no Docker image. Docker Compose runs Redis, Postgres, Prometheus, Grafana, Jaeger and an MLflow server (built from `docker/Dockerfile.mlflow`). Two more Dockerfiles package training and the drift check, but Compose and CI do not use them, and `docker/Dockerfile.train` copies a `setup.py` that is not in the repo, so it does not build as written.
 - **Velocity can miss a transaction after a crash.** With Redis on, velocity is counted after the decision is saved; if the process dies between saving the decision and counting it, that transaction is missing from the velocity counters.
 - **Cold-start users.** new users have no velocity history (`velocity_*` = 0). The model falls back to merchant/channel/IP signals. Scores for first-time users are less reliable and tend toward the prior.
 - **PSI detects feature drift, not label drift.** recall and precision degradation require human monitoring of analyst-labelled transactions. PSI can be stable while the model's discrimination deteriorates if fraud patterns change without distribution shift (concept drift with `P(x)` held fixed).

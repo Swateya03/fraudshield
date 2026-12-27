@@ -6,8 +6,8 @@ Drift-triggered champion/challenger retraining loop.
 Steps:
   1. Check feature drift (PSI across all monitored features)
   2. If RETRAIN_REQUIRED (or --force): train a challenger model
-  3. Compare challenger AUC vs current champion AUC
-  4. Promote challenger if it wins or is within acceptable tolerance
+  3. Score champion and challenger on the same current rows (users neither model was fitted on)
+  4. Promote challenger if that same-rows AUC gap is within tolerance; record both scores and the row count
   5. Write JSON result file for CI job summary
 
 Exit codes:
@@ -31,6 +31,7 @@ from rich.console import Console
 from fraudshield_core.config import config
 from ml_pipeline.monitoring.drift import run_drift_report
 from ml_pipeline.training.registry import LocalFileRegistry
+from ml_pipeline.training.compare import same_rows_comparison, ComparisonUnavailable
 from fraudshield_core.models import ModelMetadata
 
 console = Console()
@@ -50,12 +51,15 @@ def _load_champion(registry: LocalFileRegistry) -> Tuple[Optional[str], float]:
         return None, 0.0
 
 
-def _train_challenger() -> Tuple[object, ModelMetadata]:
+def _train_challenger():
+    """Train on the current data. Returns (model, metadata, X, y, groups) so the same data can be
+    used for the same-rows comparison."""
     from ml_pipeline.training.dataset import build_training_dataset
     from ml_pipeline.training.train import train
 
     X, y, groups = build_training_dataset()
-    return train(X, y, groups=groups)
+    model, metadata = train(X, y, groups=groups)
+    return model, metadata, X, y, groups
 
 
 def main() -> None:
@@ -82,6 +86,13 @@ def main() -> None:
         "champion_auc": None,
         "challenger_version": None,
         "challenger_auc": None,
+        "saved_auc_delta": None,            # saved AUCs come from different rows: reported, not used
+        "champion_auc_same_rows": None,
+        "challenger_auc_same_rows": None,
+        "same_rows_delta": None,            # the promotion decision uses this
+        "same_rows_n_rows": None,
+        "same_rows_n_users": None,
+        "same_rows_n_positive": None,
         "promoted": False,
         "promotion_reason": None,
     }
@@ -135,7 +146,7 @@ def main() -> None:
     console.print(f"\n[bold]Step 3/3  Training challenger...[/bold]")
 
     try:
-        model, metadata = _train_challenger()
+        model, metadata, X, y, groups = _train_challenger()
     except Exception as exc:
         console.print(f"[red]  Training failed: {exc}[/red]")
         result["promotion_reason"] = f"training_error: {exc}"
@@ -157,19 +168,40 @@ def main() -> None:
         console.print(f"\n[bold green][ok] {metadata.version} promoted (first model in registry)[/bold green]")
 
     else:
-        delta = metadata.auc_roc - champion_auc
+        result["saved_auc_delta"] = round(metadata.auc_roc - champion_auc, 4)
+        try:
+            champion_model, _ = registry.load(champion_version)
+            comp = same_rows_comparison(
+                champion_model, champion_version, registry.load_fit_users(champion_version),
+                model, metadata.version, set(metadata.fit_users or []) or None,
+                X, y, groups)
+        except ComparisonUnavailable as exc:
+            result["promotion_reason"] = f"no_fair_comparison: {exc}"
+            console.print(f"\n[yellow]No same-rows comparison ({exc}). Champion "
+                          f"[cyan]{champion_version}[/cyan] retained.[/yellow]")
+            _write_result(result, args.output)
+            return
+        registry.save_comparison(comp)
+        delta = comp["delta"]
+        result.update(champion_auc_same_rows=comp["champion_auc_same_rows"],
+                      challenger_auc_same_rows=comp["challenger_auc_same_rows"],
+                      same_rows_delta=delta, same_rows_n_rows=comp["n_rows"],
+                      same_rows_n_users=comp["n_users"], same_rows_n_positive=comp["n_positive"])
+        console.print(f"  Same rows ({comp['n_rows']:,} rows, {comp['n_users']:,} users): champion "
+                      f"{comp['champion_auc_same_rows']:.4f}, challenger {comp['challenger_auc_same_rows']:.4f}"
+                      f"  (saved AUCs differ by {result['saved_auc_delta']:+.4f}; not used)")
         if delta >= MIN_AUC_IMPROVEMENT:
             registry.promote(metadata.version)
             result["promoted"] = True
-            result["promotion_reason"] = f"auc_delta={delta:+.4f}"
+            result["promotion_reason"] = f"same_rows_auc_delta={delta:+.4f}"
             console.print(
                 f"\n[bold green]✓ {metadata.version} promoted "
-                f"(Δ AUC {delta:+.4f} vs champion {champion_version})[/bold green]"
+                f"(same-rows Δ AUC {delta:+.4f} vs champion {champion_version})[/bold green]"
             )
         else:
-            result["promotion_reason"] = f"challenger_lost auc_delta={delta:+.4f}"
+            result["promotion_reason"] = f"challenger_lost same_rows_auc_delta={delta:+.4f}"
             console.print(
-                f"\n[yellow]Challenger did not improve "
+                f"\n[yellow]Challenger did not improve on the same rows "
                 f"(Δ AUC {delta:+.4f}). Champion [cyan]{champion_version}[/cyan] retained.[/yellow]"
             )
 
@@ -177,6 +209,12 @@ def main() -> None:
 
 
 def _write_result(result: dict, path: str) -> None:
+    # The champion as of the end of this run, retrained or not: the rollback workflow checks that it is
+    # health-checking exactly this version.
+    try:
+        result["current_champion"] = LocalFileRegistry().get_champion_version()
+    except Exception:
+        result["current_champion"] = None
     with open(path, "w") as f:
         json.dump(result, f, indent=2)
     console.print(f"\n  Result written -> [dim]{path}[/dim]\n")

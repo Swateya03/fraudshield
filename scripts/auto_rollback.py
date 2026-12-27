@@ -23,7 +23,8 @@ the script promotes the previous version and records the reason.
 
 Exit codes:
   0 — health check passed, no rollback
-  2 — rollback triggered (model degradation detected)
+  2 — check failed and the previous champion was restored (or, with --dry-run, would be)
+  3 — check failed and there is no previous champion: the failing model is still serving
   1 — fatal error (registry missing, etc.)
 
 Usage:
@@ -242,7 +243,7 @@ def main() -> None:
         console.print("[yellow]No previous champion to roll back to — leaving current model in place.[/yellow]")
         console.print("[yellow]Manual intervention required.[/yellow]\n")
         _write_result(result, args.output)
-        sys.exit(2)
+        sys.exit(3)
 
     if args.dry_run:
         console.print(f"[yellow]DRY RUN — would roll back to {previous} but skipping actual promotion.[/yellow]\n")

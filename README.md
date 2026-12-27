@@ -2,7 +2,7 @@
 
 Real-time card-not-present fraud detection, with an automated drift, retrain, promote and rollback loop.
 
-XGBoost + Platt calibration · 21 features · SHAP reason codes · PSI drift detection · auto-rollback · 175 tests · synthetic data
+XGBoost + Platt calibration · 21 features · SHAP reason codes · PSI drift detection · auto-rollback · 185 tests · synthetic data
 
 ## Summary
 
@@ -10,7 +10,7 @@ Most fraud labels arrive late or never: a transaction that is not confirmed as f
 
 - $`\color{#F5B544}\textit{The PU-learning gain was a leak.}`$ Earlier versions reported PU learning at AUC-ROC 0.94. Both PU models had been fitted on the held-out labelled rows; with that fixed, PU scores a median AUC-ROC of 0.916 (0.898–0.930) against 0.925 (0.906–0.933) for supervised over 10 generated synthetic datasets, lower on all 10, so supervised stays the default.
 - $`\color{#F5B544}\textit{Precise blocks, partial recall.}`$ Over 10 generated synthetic datasets, at the BLOCK threshold (0.85), precision is 0.92–0.96 (median 0.94) and the false-positive rate 0.4–1.1%, but recall is 0.45–0.63 (median 0.54).
-- $`\color{#F5B544}\textit{The loop catches a bad model.}`$ A deliberately degraded model (AUC 0.68), promoted to champion, failed the health check and was flagged for automatic rollback.
+- $`\color{#F5B544}\textit{The loop catches a bad model.}`$ A genuinely worse model (retrained with its nine strongest features blanked; AUC 0.668 on held-out users), promoted to champion, failed the health check, and the rollback script restored the previous champion.
 
 All results are on synthetic data and are likely optimistic for real transactions.
 
@@ -70,8 +70,8 @@ A model that passes promotion by mistake should be rolled back.
 </td>
 <td valign="top">
 
-$`\color{#F5B544}\textit{Yes, in a staged test.}`$<br>
-A copy with AUC 0.68 failed the offline floor (0.70), and a dry run of the rollback script selected the previous champion (exit code 2). The online Prometheus check was skipped in that run.<br>
+$`\color{#F5B544}\textit{Yes, in a local test.}`$<br>
+A model retrained with its nine strongest features blanked scored AUC 0.668 and precision 0.35 on held-out users (re-scored on real features: 0.668). It failed both offline floors (0.70 and 0.60), and the rollback script restored the previous champion (exit code 2). The online Prometheus check was skipped: no Prometheus was running.<br>
 <sub>[Auto-rollback](#auto-rollback)</sub>
 
 </td>
@@ -355,13 +355,13 @@ The built-in drift injection raises the maximum PSI to about 0.14 (MONITOR), not
 
 ## MLOps loop
 
-The loop runs in GitHub Actions on a daily schedule or when drift is detected. Every step produces a `retrain_result.json` artifact with PSI scores, AUC comparison, and promotion result.
+`retrain_loop.yml` is scheduled daily at 02:00 UTC and can be started by hand. Each run starts from scratch on a fresh runner: it generates synthetic data, trains a champion, injects drift and checks PSI. It trains a challenger only if PSI exceeds 0.20 or the run is forced; the built-in drift injection reaches about 0.14, so unforced runs stop there. Scheduled runs stopped on 18 October 2026, when GitHub disabled the schedule after 60 days without repository activity, and the 100 scheduled runs before that had all failed. Manual runs on 27 December 2026 passed. Each run writes `retrain_result.json` with PSI, saved and same-rows AUCs, the shared row count and the promotion result.
 
 ```
 ┌───────────┐   ┌────────────┐   ┌───────────┐   ┌────────────┐   ┌─────────────┐   ┌────────────┐
 │ PSI Drift │ → │   Train    │ → │  Compare  │ → │  Promote   │ → │   Health    │ → │  Rollback  │
-│  detect   │   │ Challenger │   │    AUC    │   │  Champion  │   │    Check    │   │ if failed  │
-│           │   │ background │   │   gated   │   │ if Δ≥0.01  │   │ offline+on  │   │    auto    │
+│  detect   │   │ Challenger │   │ AUC, same │   │  Champion  │   │    Check    │   │ to previous│
+│           │   │            │   │   rows    │   │ if Δ≥−0.005│   │ offline+on  │   │ if failed  │
 └───────────┘   └────────────┘   └───────────┘   └────────────┘   └─────────────┘   └────────────┘
 ```
 
@@ -370,29 +370,32 @@ The loop runs in GitHub Actions on a daily schedule or when drift is detected. E
 ```bash
 python scripts/check_drift.py                    # PSI drift report
 python scripts/inject_drift.py                   # simulate Month-2 concept drift
-python scripts/retrain_loop.py                   # drift → train challenger → compare AUC → promote
+python scripts/retrain_loop.py                   # drift → train challenger → compare on the same rows → promote
 python scripts/retrain_loop.py --force true      # retrain even if drift is within safe range
 python scripts/auto_rollback.py                  # post-promotion offline + online health check
 python scripts/auto_rollback.py --dry-run        # evaluate without rolling back
+python scripts/compare_models.py --champion A --challenger B   # record a same-rows comparison for A/B
 ```
 
-`retrain_result.json` is written after each run with PSI, challenger vs champion AUC, and promotion result.
+`retrain_result.json` is written after each run with PSI, the saved AUCs (reported only), the same-rows AUCs and row count (used for the decision), and the promotion result.
+
+**Promotion compares models on the same rows.** A model's saved AUC is measured on the test split of the data it was trained on, so two saved AUCs come from different rows. On seeds 1–3, after drift injection, the saved AUCs of challenger and champion differed by +0.015, +0.018 and +0.013, but by only +0.0005, +0.0045 and +0.0019 when both were scored on the same rows. The retrain loop therefore scores both models on the current users that neither was fitted on (training or calibration users), promotes if the challenger is at most 0.005 below the champion there, and records both scores and the row count. If the champion's fitted users are not recorded (models saved before this change), it does not promote.
 
 ### GitHub Actions
 
 | Workflow | Trigger | What it does |
 |---|---|---|
 | `test.yml` | Every push / PR | pytest + Redis integration tests |
-| `retrain_loop.yml` | Daily 02:00 UTC + manual | Seed → train → compare → promote; uploads model registry artifact |
-| `auto_rollback.yml` | After retrain + manual | Downloads artifact, runs offline + online health check, rolls back on failure |
+| `retrain_loop.yml` | Daily 02:00 UTC (schedule stopped 18 Oct 2026; see above) + manual | On a fresh runner: seed synthetic data → train champion → inject drift → PSI check → only if PSI > 0.20 or forced: train challenger, compare on the same rows, promote; uploads the registry and `retrain_result.json` |
+| `auto_rollback.yml` | After a successful retrain run + manual | Downloads that retrain run's registry, confirms it checks the champion named in `retrain_result.json`, runs the offline floors (the online Prometheus check skips in CI), rolls back to the previous champion on failure. Fails if the registry is missing; a manual run without a retrain run ID trains a stand-in model, labelled as such |
 
 ### Auto-retrain via the drift API
 
-Set `DRIFT_AUTO_RETRAIN=true`. When `GET /v1/drift/report` returns `RETRAIN_REQUIRED`, a background retrain is automatically queued. Concurrent retrain requests (from drift or analyst) return 409.
+Set `DRIFT_AUTO_RETRAIN=true`. When `GET /v1/drift/report` returns `RETRAIN_REQUIRED`, a background retrain is automatically queued. Concurrent retrain requests (from drift or analyst) return 409. This path, like `POST /v1/model/retrain`, promotes the new model without comparing it with the champion.
 
 ### A/B champion and challenger
 
-Set `CHALLENGER_MODEL_VERSION` and `CHALLENGER_TRAFFIC_PCT` in `.env`. The model poll thread (every 30s) auto-promotes the challenger when its AUC exceeds the champion's by ≥ `AB_PROMOTE_THRESHOLD` (default `0.01`).
+Set `CHALLENGER_MODEL_VERSION` and `CHALLENGER_TRAFFIC_PCT` in `.env`. The model poll thread (every 30s) auto-promotes the challenger only when a same-rows comparison is recorded for exactly that champion and challenger (by the retrain loop or `scripts/compare_models.py`) and the challenger leads by ≥ `AB_PROMOTE_THRESHOLD` (default `0.01`). Without a recorded comparison it does not promote.
 
 ## Auto-rollback
 
@@ -411,22 +414,26 @@ Every promotion saves the previous champion as `PREVIOUS`. The rollback script r
 | SLA breach rate (online) | > 5% requests > 200 ms | Latency regression |
 
 ```console
-# Real output (2026-11-30) after promoting a deliberately degraded copy (AUC 0.68)
-$ python scripts/auto_rollback.py --dry-run
+# Real output (2026-12-27): a model retrained with its nine strongest features blanked
+# (AUC 0.668 on held-out users, also when re-scored on real features), promoted to champion
+$ python scripts/auto_rollback.py
 
-Champion : v_degraded  AUC 0.6800  Precision 0.7100
-Previous : v20261130_0739
+Champion : v_degraded_genuine  AUC 0.6681  Precision 0.3509
+Previous : v20261227_1614
 
 Step 1/2  Offline metric check…
-   auc_roc=0.6800 < floor 0.7
+   auc_roc=0.6681 < floor 0.7
+   precision=0.3509 < floor 0.6
 Step 2/2  Online metric check (last 30m)…
   Prometheus unreachable — skipping online check
 
-DRY RUN — would roll back to v20261130_0739 but skipping actual promotion.
-# exit code 2 (rollback triggered)
+[WARN] 2 failure(s) detected - rollback required.
+  [ok] Promoted v20261227_1614 to champion
+ Rolled back to v20261227_1614
+# exit code 2 (rolled back); --dry-run gives the same verdict and exit code without promoting
 ```
 
-Exit codes: `0` = healthy, `2` = rollback triggered.
+Exit codes: `0` = healthy, `2` = check failed and the previous champion was restored (or would be, with `--dry-run`), `3` = check failed and there is no previous champion, `1` = error.
 
 ## Prometheus metrics
 
@@ -450,7 +457,7 @@ cd dashboard && npm test                      # frontend component tests (jsdom)
 locust -f tests/locustfile.py --host http://localhost:8000   # load test
 ```
 
-Test files: `test_api.py`, `test_scoring.py`, `test_repository.py`, `test_redis_features.py`, `test_scorer_properties.py`, `test_contract.py`, `test_training_hygiene.py`, `test_api_token.py`, `test_duplicates.py`, `test_scoring_claims.py`, `test_metric_reproducibility.py`. All pass on a fresh clone with no seeding (175 tests: 158 without Redis, plus 17 Redis tests that are skipped when Redis is not running). `tests/conftest.py` gives each test session its own temporary SQLite database, model registry and MLflow store, and points Redis at logical database 15 (`TEST_REDIS_URL` to change it), which it clears before and after the run, so tests never touch `local_store/` or your development Redis data.
+Test files: `test_api.py`, `test_scoring.py`, `test_repository.py`, `test_redis_features.py`, `test_scorer_properties.py`, `test_contract.py`, `test_training_hygiene.py`, `test_api_token.py`, `test_duplicates.py`, `test_scoring_claims.py`, `test_metric_reproducibility.py`, `test_promotion.py`. All pass on a fresh clone with no seeding (185 tests: 168 without Redis, plus 17 Redis tests that are skipped when Redis is not running). `tests/conftest.py` gives each test session its own temporary SQLite database, model registry and MLflow store, and points Redis at logical database 15 (`TEST_REDIS_URL` to change it), which it clears before and after the run, so tests never touch `local_store/` or your development Redis data.
 
 ## Key configuration (`.env`)
 
@@ -465,7 +472,7 @@ Test files: `test_api.py`, `test_scoring.py`, `test_repository.py`, `test_redis_
 | `REVIEW_THRESHOLD` | `0.50` | Score ≥ this → review |
 | `RATE_LIMIT_PER_SECOND` | `100` | Per-second burst limit (≈ 300/min per token sustained) |
 | `DRIFT_AUTO_RETRAIN` | `false` | Auto-queue retrain on drift |
-| `AB_PROMOTE_THRESHOLD` | `0.01` | Min AUC delta to auto-promote challenger |
+| `AB_PROMOTE_THRESHOLD` | `0.01` | Min same-rows AUC lead (recorded comparison) to auto-promote the A/B challenger |
 | `CHALLENGER_MODEL_VERSION` | `` | Enable A/B routing |
 | `CHALLENGER_TRAFFIC_PCT` | `0.0` | Fraction of traffic to challenger |
 | `WEBHOOK_URL` | `` | POST target for fraud decisions |
@@ -497,7 +504,7 @@ Built and tested (locally and in CI); the project is not deployed anywhere:
 - **Rate Limiting.** 300 req/min per token with `X-RateLimit-*` response headers. `429` with Retry-After on breach.
 - **Property-Based Tests.** Hypothesis generates 100 random feature vectors and asserts scoring invariants — score always in [0,1], decision always consistent.
 - **OpenTelemetry.** Distributed tracing to Jaeger when `OTEL_EXPORTER_OTLP_ENDPOINT` is set. Zero-overhead when unset.
-- **A/B Champion/Challenger.** Set `CHALLENGER_TRAFFIC_PCT` to route a fraction of traffic to a challenger. Auto-promotes when AUC delta ≥ threshold.
+- **A/B Champion/Challenger.** Set `CHALLENGER_TRAFFIC_PCT` to route a fraction of traffic to a challenger. Auto-promotes only on a recorded same-rows comparison with a lead ≥ threshold.
 
 ## Path to production
 

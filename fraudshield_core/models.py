@@ -347,3 +347,6 @@ class ModelMetadata:
     is_champion:    bool = False
     ks_statistic:   float = 0.0
     calibration:    str   = "none"
+    # Users whose rows were used to fit the model (training + calibration). Stored by the registry in
+    # fit_users.json, not metadata.json; None for models saved before this was recorded.
+    fit_users:      Optional[List[str]] = None

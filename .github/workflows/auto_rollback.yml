@@ -1,14 +1,20 @@
 name: Auto-Rollback Health Check
 
 # ── Triggers ──────────────────────────────────────────────────────────────────
-# 1. After every successful retrain loop (catches post-promotion regressions)
-# 2. Manual dispatch — run ad hoc health check or forced dry-run
+# 1. After a successful Retrain Loop run: checks the model registry that run uploaded.
+#    GitHub starts workflow_run workflows from the default branch's copy of this file.
+# 2. Manual dispatch: give retrain_run_id to check that run's registry; leave it empty to
+#    seed and train a stand-in model here (labelled as such in the summary).
 on:
   workflow_run:
     workflows: ["Retrain Loop"]
     types: [completed]
   workflow_dispatch:
     inputs:
+      retrain_run_id:
+        description: "Retrain Loop run ID whose registry to check (empty: train a stand-in model here)"
+        type: string
+        default: ""
       dry_run:
         description: "Evaluate only — do not actually rollback"
         type: boolean
@@ -17,6 +23,10 @@ on:
         description: "Prometheus observation window (minutes)"
         type: string
         default: "30"
+
+permissions:
+  contents: read
+  actions: read          # to download another run's artifact
 
 env:
   MODEL_REGISTRY_PATH: local_store/model_registry
@@ -28,6 +38,8 @@ env:
   APP_ENV: "development"   # ci_token is short; the API refuses it outside development
   FRAUD_THRESHOLD: "0.50"
   REVIEW_THRESHOLD: "0.20"
+  # The retrain run to check: the one that triggered this run, or the one named by hand.
+  RETRAIN_RUN_ID: ${{ github.event.workflow_run.id || inputs.retrain_run_id }}
 
 jobs:
   health-check:
@@ -54,56 +66,81 @@ jobs:
           pip install -r requirements.txt
           pip install -e .
 
-      # ── 2. Restore model registry from retrain-loop artifact ────────────────
-      # The retrain loop uploads the registry as an artifact so we can inspect
-      # the promoted model without re-training.
-      - name: Download model registry artifact
-        uses: dawidd6/action-download-artifact@v3
+      # ── 2. Restore the registry from exactly that retrain run ───────────────
+      # The artifact holds local_store/model_registry/ and retrain_result.json, relative to the
+      # repo root, so extracting it at "." puts the registry where the script reads it.
+      - name: Download model registry from retrain run ${{ env.RETRAIN_RUN_ID }}
+        if: env.RETRAIN_RUN_ID != ''
+        uses: actions/download-artifact@v4
         with:
-          workflow: retrain_loop.yml
-          name_is_regexp: true
-          name: "model-registry-.*"
+          name: model-registry-${{ env.RETRAIN_RUN_ID }}
           path: .
-          search_artifacts: true
-          if_no_artifact_found: warn
-        continue-on-error: true
+          run-id: ${{ env.RETRAIN_RUN_ID }}
+          github-token: ${{ github.token }}
 
-      # ── 3. Fallback: seed + train if no artifact available ───────────────────
-      # Handles manual dispatch where no prior artifact exists.
-      - name: Create runtime directories
-        run: mkdir -p local_store/model_registry local_store/mlruns
-
-      - name: Seed and train if registry is empty
+      - name: Check the restored registry
+        if: env.RETRAIN_RUN_ID != ''
         run: |
-          if [ ! -f local_store/model_registry/CURRENT ]; then
-            echo "No model registry found — seeding DB and training baseline champion..."
-            python scripts/seed_data.py
-            python scripts/train_model.py
-          else
-            echo "Model registry restored from artifact."
+          if [ ! -f local_store/model_registry/CURRENT ] || [ ! -f retrain_result.json ]; then
+            echo "::error::Registry or retrain_result.json missing from retrain run $RETRAIN_RUN_ID. Not training a replacement."
+            ls -R . | head -50
+            exit 1
           fi
-        env:
-          DB_URL: ${{ env.DB_URL }}
-          MODEL_REGISTRY_PATH: ${{ env.MODEL_REGISTRY_PATH }}
-          MLFLOW_TRACKING_URI: ${{ env.MLFLOW_TRACKING_URI }}
+          CHECKED=$(cat local_store/model_registry/CURRENT)
+          EXPECTED=$(python -c "import json; print(json.load(open('retrain_result.json')).get('current_champion') or '')")
+          echo "Version to check: $CHECKED"
+          echo "Champion in retrain result: $EXPECTED"
+          if [ "$CHECKED" != "$EXPECTED" ]; then
+            echo "::error::Registry champion ($CHECKED) does not match the retrain result ($EXPECTED)."
+            exit 1
+          fi
+          echo "MODEL_SOURCE=retrain run $RETRAIN_RUN_ID" >> "$GITHUB_ENV"
+          echo "EXPECTED_VERSION=$EXPECTED" >> "$GITHUB_ENV"
+
+      # ── 3. Manual runs without a retrain run ID only: a stand-in model ──────
+      - name: Seed and train a stand-in model (manual run without retrain_run_id)
+        if: env.RETRAIN_RUN_ID == '' && github.event_name == 'workflow_dispatch'
+        run: |
+          mkdir -p local_store/model_registry
+          echo "::notice::No retrain run given: training a stand-in model to exercise the health check."
+          python scripts/seed_data.py
+          python scripts/train_model.py
+          echo "MODEL_SOURCE=stand-in model trained in this run (manual run, no retrain run ID)" >> "$GITHUB_ENV"
+          echo "EXPECTED_VERSION=$(cat local_store/model_registry/CURRENT)" >> "$GITHUB_ENV"
 
       # ── 4. Run health check ─────────────────────────────────────────────────
-      # Prometheus is not available in CI so only the offline metric check runs.
-      # The online check gracefully skips when Prometheus is unreachable.
+      # Prometheus is not available in CI, so only the offline metric check runs; the online
+      # check skips when Prometheus is unreachable.
+      # Exit codes: 0 healthy · 2 rolled back (reported, job passes) · 3 failing model and nothing
+      # to roll back to · 1 or a crash: the job fails.
       - name: Run auto-rollback health check
         id: health
         run: |
           DRY_RUN_FLAG=""
-          if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
             DRY_RUN_FLAG="--dry-run"
           fi
-          WINDOW="${{ github.event.inputs.window_minutes || '30' }}"
+          WINDOW="${{ inputs.window_minutes || '30' }}"
+          set +e
           python scripts/auto_rollback.py \
             $DRY_RUN_FLAG \
             --window-minutes "$WINDOW" \
-            --output rollback_result.json || true
-        env:
-          MODEL_REGISTRY_PATH: ${{ env.MODEL_REGISTRY_PATH }}
+            --output rollback_result.json
+          CODE=$?
+          set -e
+          echo "exit_code=$CODE" >> "$GITHUB_OUTPUT"
+          CHECKED=$(python -c "import json; print(json.load(open('rollback_result.json')).get('current_version') or '')" 2>/dev/null || true)
+          echo "Version checked: ${CHECKED:-unknown} (expected $EXPECTED_VERSION; source: $MODEL_SOURCE)"
+          if [ -n "$CHECKED" ] && [ "$CHECKED" != "$EXPECTED_VERSION" ]; then
+            echo "::error::Checked $CHECKED but expected $EXPECTED_VERSION."
+            exit 1
+          fi
+          case $CODE in
+            0) echo "Healthy: no rollback." ;;
+            2) echo "::warning::Health check failed: rolled back to the previous champion (see summary)." ;;
+            3) echo "::error::Health check failed and there is no previous champion: the failing model is still the champion."; exit 3 ;;
+            *) echo "::error::auto_rollback.py failed with exit code $CODE."; exit 1 ;;
+          esac
 
       # ── 5. Write job summary ────────────────────────────────────────────────
       - name: Write job summary
@@ -112,30 +149,34 @@ jobs:
           python - <<'EOF'
           import json, os, sys
 
+          out = open(os.environ["GITHUB_STEP_SUMMARY"], "a")
+          source = os.environ.get("MODEL_SOURCE", "not restored")
+          code = "${{ steps.health.outputs.exit_code }}" or "not run"
           result_path = "rollback_result.json"
           if not os.path.exists(result_path):
-              summary = "## FraudShield Auto-Rollback\n\n❌ `rollback_result.json` not found.\n"
-              with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
-                  f.write(summary)
+              out.write(f"## FraudShield Auto-Rollback\n\n**Model source:** {source}\n\n"
+                        "❌ `rollback_result.json` not found (the check did not run or crashed).\n")
               sys.exit(0)
 
           with open(result_path) as f:
               r = json.load(f)
 
-          rolled_back = r.get("rollback_triggered") and r.get("rolled_back_to")
           dry_run     = r.get("dry_run", False)
           all_failures = r.get("offline_failures", []) + r.get("online_failures", [])
 
           lines = [
               "## FraudShield Auto-Rollback Health Check",
               "",
+              f"**Model source:** {source}",
               f"**Run at:** `{r.get('run_at', 'N/A')}`",
               f"**Dry run:** {'yes' if dry_run else 'no'}",
+              f"**Exit code:** `{code}`",
               "",
               "### Champion Metrics",
               f"| Metric | Value |",
               f"|--------|-------|",
-              f"| Version | `{r.get('current_version', 'N/A')}` |",
+              f"| Version checked | `{r.get('current_version', 'N/A')}` |",
+              f"| Expected version | `{os.environ.get('EXPECTED_VERSION', 'N/A')}` |",
               f"| AUC-ROC | `{r.get('current_auc') or 'N/A'}` |",
               f"| Precision | `{r.get('current_precision') or 'N/A'}` |",
               f"| Previous version | `{r.get('previous_version') or 'none'}` |",
@@ -148,19 +189,18 @@ jobs:
                   lines.append(f"- `{f}`")
               lines.append("")
 
-          if rolled_back:
-              lines.append(f"### 🔄 Rolled back to `{r['rolled_back_to']}`")
-          elif r.get("rollback_triggered") and not rolled_back:
-              if dry_run:
-                  lines.append(f"### 🧪 DRY RUN — would roll back to `{r.get('rolled_back_to') or r.get('previous_version')}`")
-              else:
-                  lines.append("### ⚠️ Rollback triggered but no previous version available — manual intervention required")
-          else:
+          if code == "2" and dry_run:
+              lines.append(f"### 🧪 DRY RUN — would roll back to `{r.get('rolled_back_to') or r.get('previous_version')}`")
+          elif code == "2":
+              lines.append(f"### 🔄 Rolled back to `{r.get('rolled_back_to')}`")
+          elif code == "3":
+              lines.append("### ❌ Health check failed and there is no previous champion — manual intervention required")
+          elif code == "0":
               lines.append("### ✅ Model is healthy — no rollback needed")
+          else:
+              lines.append(f"### ❌ Health check did not complete (exit code {code})")
 
-          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
-              f.write("\n".join(lines) + "\n")
-
+          out.write("\n".join(lines) + "\n")
           print("Job summary written.")
           EOF
 
@@ -173,4 +213,5 @@ jobs:
           path: |
             rollback_result.json
             local_store/model_registry/
+          if-no-files-found: warn
           retention-days: 30

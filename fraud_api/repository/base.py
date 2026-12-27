@@ -55,7 +55,7 @@ class UserRepository(ABC):
 class TransactionRepository(ABC):
 
     @abstractmethod
-    def save(self, transaction: Transaction) -> None:
+    def save(self, transaction: Transaction) -> bool:
         ...
 
     @abstractmethod
@@ -93,6 +93,12 @@ class FraudLabelRepository(ABC):
 
     @abstractmethod
     def save(self, label: FraudLabel) -> None:
+        ...
+
+    @abstractmethod
+    def upsert(self, label: FraudLabel) -> str:
+        """Set the label for label.transaction_id. Returns "created", "unchanged" (same is_fraud
+        already stored; nothing written) or "updated" (old value, time and source moved to history)."""
         ...
 
     @abstractmethod

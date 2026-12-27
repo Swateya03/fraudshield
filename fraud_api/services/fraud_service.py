@@ -34,6 +34,24 @@ from fraud_api.events.publisher import EventPublisher
 
 log = get_logger(__name__)
 
+# Fields that must match for a repeated transaction_id to count as the same transaction.
+DUPLICATE_FIELDS = ("user_id", "merchant_id", "device_id", "amount", "currency", "channel", "ip_address")
+
+
+class TransactionConflict(Exception):
+    """transaction_id already recorded with different details."""
+
+
+class TransactionPending(Exception):
+    """transaction_id already recorded, but no stored decision appeared in time."""
+
+
+def _same_details(a: Transaction, b: Transaction) -> bool:
+    def norm(t, f):
+        v = getattr(t, f)
+        return v.value if hasattr(v, "value") else v
+    return all(norm(a, f) == norm(b, f) for f in DUPLICATE_FIELDS)
+
 
 class FraudService:
     """
@@ -80,9 +98,10 @@ class FraudService:
         """
         start_ms = time.time() * 1000
 
-        # ── Step 1: Save transaction ────────────────────────────
-        if not dry_run:
-            self.txn_repo.save(txn)
+        # ── Step 1: Save transaction (claims the id) ─────────────
+        # A repeated id writes nothing: no Redis counters, no score, no event.
+        if not dry_run and not self.txn_repo.save(txn):
+            return self._stored_result(txn)
 
         # ── Step 2: Fetch user ──────────────────────────────────
         user = self.user_repo.get_by_id(txn.user_id)
@@ -172,6 +191,25 @@ class FraudService:
             log.warning("event_publish_failed", txn_id=txn.id, error=str(ex))
 
         return fraud_score
+
+    def _stored_result(self, txn: Transaction, wait_s: float = 3.0, poll_s: float = 0.05) -> FraudScore:
+        """Repeated transaction_id: the stored decision if the details match, else TransactionConflict.
+        If another request is still scoring it, wait up to wait_s for its decision."""
+        existing = self.txn_repo.get_by_id(txn.id)
+        if existing is None or not _same_details(existing, txn):
+            log.info("duplicate_transaction_conflict", txn_id=txn.id)
+            raise TransactionConflict(txn.id)
+        deadline = time.time() + wait_s
+        while True:
+            stored = self.score_repo.get_by_transaction_id(txn.id)
+            if stored is not None:
+                stored.replayed = True
+                log.info("duplicate_transaction_replayed", txn_id=txn.id)
+                return stored
+            if time.time() >= deadline:
+                log.warning("duplicate_transaction_no_decision", txn_id=txn.id)
+                raise TransactionPending(txn.id)
+            time.sleep(poll_s)
 
     def _unknown_user(self, user_id: str) -> User:
         """Fallback user when user_id not in database."""

@@ -282,7 +282,7 @@ Rate limit: **300 req/min per token** (100/sec burst; configurable via `RATE_LIM
 | `GET` | `/v1/drift/report` | PSI drift detection (live); auto-queues retrain when `DRIFT_AUTO_RETRAIN=true` |
 | `GET` | `/v1/stream` | SSE push per scored transaction; auth via `?token=` |
 | `POST` | `/v1/stream/token` | Exchange API token for 60s SSE token (browsers can't set headers on EventSource) |
-| `POST` | `/v1/labels` | Submit fraud label (chargeback / human review) |
+| `POST` | `/v1/labels` | Submit or change a fraud label (chargeback / human review); changes are kept in `fraud_label_history` |
 | `GET` | `/v1/dashboard/stats` | 24-hour scoring summary |
 | `GET` | `/health` | Deep check — DB + Redis + model; returns `ok` or `degraded` |
 | `GET` | `/health/live` | K8s liveness probe — 200 while process is alive |
@@ -308,6 +308,8 @@ curl -X POST http://localhost:8000/v1/transactions/score \
 
 - `"dry_run": true` scores without persisting or appearing in the Live Feed.
 - An `Idempotency-Key: <key>` header makes the same key return the cached response (24 h Redis TTL).
+- A repeated `transaction_id` with the same details returns the stored decision (header `X-Duplicate-Replay: true`) and writes nothing new. With different details it returns 409 `TRANSACTION_ID_CONFLICT`. Batch requests apply the same rule per item and report errors as codes, never exception text.
+- `POST /v1/labels` with the value already stored returns `"status": "unchanged"`. A different value updates the label and keeps the old value, its time and its source in `fraud_label_history`.
 - All amounts are normalised to INR before feature computation (`FX_USD`, `FX_EUR` in `.env`).
 
 ## Dashboard pages

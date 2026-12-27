@@ -10,6 +10,7 @@ Usage in tests:
     # test without any DB
 """
 
+import threading
 from typing import Optional, List, Dict
 from datetime import datetime
 from fraudshield_core.models import (
@@ -59,9 +60,14 @@ class InMemoryTransactionRepository(TransactionRepository):
 
     def __init__(self):
         self._txns: Dict[str, Transaction] = {}
+        self._lock = threading.Lock()
 
-    def save(self, transaction: Transaction) -> None:
-        self._txns[transaction.id] = transaction
+    def save(self, transaction: Transaction) -> bool:
+        with self._lock:
+            if transaction.id in self._txns:
+                return False
+            self._txns[transaction.id] = transaction
+            return True
 
     def get_by_id(self, transaction_id: str) -> Optional[Transaction]:
         return self._txns.get(transaction_id)
@@ -95,9 +101,26 @@ class InMemoryFraudLabelRepository(FraudLabelRepository):
 
     def __init__(self):
         self._labels: Dict[str, FraudLabel] = {}
+        self.history: List[dict] = []
+        self._lock = threading.Lock()
 
     def save(self, label: FraudLabel) -> None:
         self._labels[label.transaction_id] = label
+
+    def upsert(self, label: FraudLabel) -> str:
+        with self._lock:
+            old = self._labels.get(label.transaction_id)
+            if old is None:
+                self._labels[label.transaction_id] = label
+                return "created"
+            if old.is_fraud == label.is_fraud:
+                return "unchanged"
+            self.history.append({"transaction_id": old.transaction_id, "is_fraud": old.is_fraud,
+                                 "label_source": old.label_source, "labeled_by": old.labeled_by,
+                                 "labeled_at": old.labeled_at, "notes": old.notes,
+                                 "replaced_at": datetime.utcnow()})
+            self._labels[label.transaction_id] = label
+            return "updated"
 
     def get_by_transaction_id(self, tid: str) -> Optional[FraudLabel]:
         return self._labels.get(tid)

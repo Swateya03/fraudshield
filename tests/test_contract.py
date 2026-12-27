@@ -19,7 +19,9 @@ import pytest
 import schemathesis
 from schemathesis.checks import (
     content_type_conformance,
+    negative_data_rejection,
     not_a_server_error,
+    positive_data_acceptance,
     response_headers_conformance,
     response_schema_conformance,
     status_code_conformance,
@@ -37,17 +39,18 @@ _AUTH = {"Authorization": f"Bearer {_TOKEN}"}
 schema = schemathesis.openapi.from_asgi("/openapi.json", app)
 
 
-# The five checks schemathesis 3.x ran by default. schemathesis 4 adds positive_data_acceptance and
-# negative_data_rejection, which currently fail on 7 operations because the OpenAPI schema is looser
-# or stricter than the handlers' own validation (e.g. `channel` is a free string in the schema but an
-# enum in the validator). Those are schema fixes, tracked separately; this file keeps the pre-upgrade
-# coverage so the dependency upgrade neither adds nor removes checks.
-V3_CHECKS = [
+# The five checks schemathesis 3.x ran by default, plus schemathesis 4's two stricter ones:
+# positive_data_acceptance (a schema-valid request must not be rejected) and negative_data_rejection
+# (a schema-violating request must be rejected). They pass now that the schema states what the
+# handlers accept and repeated transaction_ids / labels have defined behaviour.
+CHECKS = [
     not_a_server_error,
     status_code_conformance,
     content_type_conformance,
     response_headers_conformance,
     response_schema_conformance,
+    positive_data_acceptance,
+    negative_data_rejection,
 ]
 
 
@@ -61,9 +64,9 @@ def test_api_contract(case):
     if case.path == "/health/ready":
         # Readiness probes return 503 by design when Redis/DB/model are down
         # (no Redis in this job), so skip only the "no 5xx" check here.
-        case.validate_response(response, checks=V3_CHECKS, excluded_checks=[not_a_server_error])
+        case.validate_response(response, checks=CHECKS, excluded_checks=[not_a_server_error])
     else:
-        case.validate_response(response, checks=V3_CHECKS)
+        case.validate_response(response, checks=CHECKS)
 
 
 # A stateful (link-following) variant was removed: the API declares no OpenAPI

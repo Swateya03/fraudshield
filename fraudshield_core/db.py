@@ -148,6 +148,19 @@ fraud_labels_table = Table("fraud_labels", metadata,
     Column("notes",          Text),
 )
 
+# Earlier values of a label, written when a label is changed (one row per replaced value).
+fraud_label_history_table = Table("fraud_label_history", metadata,
+    Column("id",             String,  primary_key=True),
+    Column("transaction_id", String,  nullable=False),
+    Column("is_fraud",       Boolean, nullable=False),   # the replaced value
+    Column("label_source",   String,  nullable=False),   # its source
+    Column("labeled_by",     String),
+    Column("labeled_at",     DateTime,nullable=False),   # when it was set
+    Column("notes",          Text),
+    Column("replaced_at",    DateTime,nullable=False),
+)
+Index("idx_label_hist_txn", fraud_label_history_table.c.transaction_id)
+
 # SCD Type 2 — full history of user risk tier changes
 user_risk_history_table = Table("user_risk_history", metadata,
     Column("id",            String,  primary_key=True),

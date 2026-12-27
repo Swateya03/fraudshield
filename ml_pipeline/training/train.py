@@ -13,6 +13,7 @@ import json
 from datetime import datetime
 from typing import Tuple, Optional
 
+import uuid
 import numpy as np
 import pandas as pd
 from sklearn.model_selection import train_test_split, GroupShuffleSplit
@@ -31,6 +32,15 @@ from fraudshield_core.models import FeatureVector, ModelMetadata
 from ml_pipeline.data.schema import validate_features
 
 
+def split_by_user(X: pd.DataFrame, y: pd.Series, groups: np.ndarray):
+    """70/15/15 train/validation/test split by user (positional indices into X)."""
+    gss = GroupShuffleSplit(n_splits=1, test_size=0.30, random_state=42)
+    train_idx, temp_idx = next(gss.split(X, y, groups))
+    gss2 = GroupShuffleSplit(n_splits=1, test_size=0.50, random_state=42)
+    val_rel, test_rel = next(gss2.split(X.iloc[temp_idx], y.iloc[temp_idx], groups[temp_idx]))
+    return train_idx, temp_idx[val_rel], temp_idx[test_rel]
+
+
 def train(X: pd.DataFrame, y: pd.Series,
           version: str = None,
           groups: np.ndarray = None) -> Tuple[object, ModelMetadata]:
@@ -41,7 +51,9 @@ def train(X: pd.DataFrame, y: pd.Series,
 
     Returns (calibrated_model, metadata).
     """
-    version = version or f"v{datetime.utcnow().strftime('%Y%m%d_%H%M')}"
+    # Seconds plus a random suffix: two models trained in the same minute (e.g. the champion and the
+    # challenger in one CI run) used to get the same name, and the second overwrote the first.
+    version = version or f"v{datetime.utcnow().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:4]}"
 
     # ── Pandera feature schema validation ─────────────────────
     # Catches NaNs, out-of-range values, and wrong column types
@@ -54,17 +66,13 @@ def train(X: pd.DataFrame, y: pd.Series,
         raise
 
     # ── Split ─────────────────────────────────────────────────
+    fit_users = None
     if groups is not None:
-        gss = GroupShuffleSplit(n_splits=1, test_size=0.30, random_state=42)
-        train_idx, temp_idx = next(gss.split(X, y, groups))
-        X_train, X_temp = X.iloc[train_idx], X.iloc[temp_idx]
-        y_train, y_temp = y.iloc[train_idx], y.iloc[temp_idx]
-        groups_temp = groups[temp_idx]
-
-        gss2 = GroupShuffleSplit(n_splits=1, test_size=0.50, random_state=42)
-        val_idx, test_idx = next(gss2.split(X_temp, y_temp, groups_temp))
-        X_val, X_test = X_temp.iloc[val_idx], X_temp.iloc[test_idx]
-        y_val, y_test = y_temp.iloc[val_idx], y_temp.iloc[test_idx]
+        train_idx, val_idx, test_idx = split_by_user(X, y, groups)
+        X_train, X_val, X_test = X.iloc[train_idx], X.iloc[val_idx], X.iloc[test_idx]
+        y_train, y_val, y_test = y.iloc[train_idx], y.iloc[val_idx], y.iloc[test_idx]
+        # training and calibration users: never use these to compare this model with another
+        fit_users = sorted(set(map(str, groups[train_idx])) | set(map(str, groups[val_idx])))
     else:
         X_train, X_temp, y_train, y_temp = train_test_split(
             X, y, test_size=0.30, random_state=42, stratify=y
@@ -181,6 +189,7 @@ def train(X: pd.DataFrame, y: pd.Series,
             is_champion   = False,
             ks_statistic  = round(ks_stat, 4),
             calibration   = "platt",
+            fit_users     = fit_users,
         )
 
     return calibrated, metadata

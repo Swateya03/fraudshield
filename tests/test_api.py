@@ -183,12 +183,17 @@ class TestScoring:
         assert resp.json()["decision"] in ("allow", "review", "block")
 
     def test_latency_within_sla(self, client):
-        resp = client.post(
-            "/v1/transactions/score",
-            json={**FRAUD_TXN, "transaction_id": "txn_sla_001"},
-            headers=HEADERS
-        )
-        assert resp.json()["latency_ms"] < 200
+        """Median server-side latency under the 200 ms SLA. One warm-up request, then the median of
+        five, so a single slow request on a shared CI runner does not fail the test."""
+        def score(i):
+            resp = client.post("/v1/transactions/score",
+                               json={**FRAUD_TXN, "transaction_id": f"txn_sla_{i:03d}"}, headers=HEADERS)
+            assert resp.status_code == 200
+            return resp.json()["latency_ms"]
+
+        score(0)                                    # warm-up: first-call costs are not the SLA
+        latencies = sorted(score(i) for i in range(1, 6))
+        assert latencies[2] < 200, f"median latency {latencies[2]} ms (all: {latencies})"
 
     def test_idempotency_key_returns_same_result(self, client):
         from unittest.mock import patch

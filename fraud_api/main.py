@@ -325,23 +325,27 @@ def _load_current_champion() -> tuple:
         return False, str(e)
 
 
-def _maybe_promote_challenger() -> None:
-    """Auto-promote challenger when its AUC beats the champion by AB_PROMOTE_THRESHOLD."""
+def _maybe_promote_challenger() -> bool:
+    """Auto-promote the A/B challenger only on a recorded same-rows comparison for exactly this
+    (champion, challenger) pair whose AUC gap is at least AB_PROMOTE_THRESHOLD. Saved AUCs are measured
+    on different data and are never compared. Returns True if it promoted."""
     champ_meta = next((v for v in _model_registry.list_versions() if v.is_champion), None)
-    if not champ_meta:
-        return
-    try:
-        _, chal_meta = _model_registry.load(config.CHALLENGER_MODEL_VERSION)
-    except FileNotFoundError:
-        return
-    margin = chal_meta.auc_roc - champ_meta.auc_roc
-    if margin >= config.AB_PROMOTE_THRESHOLD:
-        log.info("ab_auto_promote",
-                 challenger=config.CHALLENGER_MODEL_VERSION,
-                 champion=champ_meta.version,
-                 margin=round(margin, 4))
-        _model_registry.promote(config.CHALLENGER_MODEL_VERSION)
-        _load_current_champion()
+    challenger = config.CHALLENGER_MODEL_VERSION
+    if not champ_meta or not challenger or challenger == champ_meta.version:
+        return False
+    comp = _model_registry.load_comparison(champ_meta.version, challenger)
+    if comp is None:
+        log.info("ab_no_promotion", reason="no same-rows comparison recorded for this pair",
+                 challenger=challenger, champion=champ_meta.version)
+        return False
+    margin = comp["delta"]
+    if margin < config.AB_PROMOTE_THRESHOLD:
+        return False
+    log.info("ab_auto_promote", challenger=challenger, champion=champ_meta.version,
+             same_rows_margin=round(margin, 4), n_rows=comp.get("n_rows"))
+    _model_registry.promote(challenger)
+    _load_current_champion()
+    return True
 
 
 def _poll_for_model_update() -> None:

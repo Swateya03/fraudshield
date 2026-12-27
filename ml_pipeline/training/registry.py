@@ -66,6 +66,8 @@ class LocalFileRegistry(ModelRegistry):
 
     def save(self, model: object, metadata: ModelMetadata) -> str:
         version_dir = os.path.join(self.base_path, metadata.version)
+        if os.path.exists(os.path.join(version_dir, "model.pkl")):
+            raise FileExistsError(f"model version {metadata.version} already exists; refusing to overwrite it")
         os.makedirs(version_dir, exist_ok=True)
 
         # Save model artifact
@@ -90,6 +92,9 @@ class LocalFileRegistry(ModelRegistry):
         }
         with open(os.path.join(version_dir, "metadata.json"), "w") as f:
             json.dump(meta_dict, f, indent=2)
+        if metadata.fit_users is not None:
+            with open(os.path.join(version_dir, "fit_users.json"), "w") as f:
+                json.dump(sorted(metadata.fit_users), f)
 
         print(f"  [ok] Saved model {metadata.version} to {version_dir}")
         return metadata.version
@@ -129,6 +134,34 @@ class LocalFileRegistry(ModelRegistry):
             calibration   = meta_dict.get("calibration", "none"),
         )
         return model, metadata
+
+    def load_fit_users(self, version: str) -> Optional[set]:
+        """Users the model was fitted on (training + calibration), or None if not recorded."""
+        path = os.path.join(self.base_path, version, "fit_users.json")
+        if not os.path.exists(path):
+            return None
+        with open(path) as f:
+            return set(json.load(f))
+
+    def save_comparison(self, record: dict) -> str:
+        """Store a same-rows comparison for one (champion, challenger) pair."""
+        d = os.path.join(self.base_path, "comparisons")
+        os.makedirs(d, exist_ok=True)
+        path = os.path.join(d, f"{record['challenger_version']}__vs__{record['champion_version']}.json")
+        with open(path, "w") as f:
+            json.dump(record, f, indent=2)
+        return path
+
+    def load_comparison(self, champion_version: str, challenger_version: str) -> Optional[dict]:
+        """The recorded same-rows comparison for exactly this pair, or None."""
+        path = os.path.join(self.base_path, "comparisons", f"{challenger_version}__vs__{champion_version}.json")
+        if not os.path.exists(path):
+            return None
+        with open(path) as f:
+            rec = json.load(f)
+        if rec.get("champion_version") != champion_version or rec.get("challenger_version") != challenger_version:
+            return None
+        return rec
 
     def promote(self, version: str) -> None:
         """Mark version as champion. Updates CURRENT pointer and saves previous champion to PREVIOUS."""

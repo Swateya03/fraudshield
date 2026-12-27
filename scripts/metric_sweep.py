@@ -54,11 +54,11 @@ def parse_seeds(text):
     return seeds
 
 
-def run(cmd, env, log):
+def run(cmd, env, log, cwd):
     with open(log, "a") as fh:
         fh.write(f"\n$ {' '.join(cmd)}\n")
         fh.flush()
-        r = subprocess.run(cmd, cwd=ROOT, env=env, stdout=fh, stderr=subprocess.STDOUT)
+        r = subprocess.run(cmd, cwd=cwd, env=env, stdout=fh, stderr=subprocess.STDOUT)
     if r.returncode != 0:
         raise SystemExit(f"{' '.join(cmd)} failed (exit {r.returncode}); see {log}")
 
@@ -78,10 +78,12 @@ def one_seed(seed, out_dir, anchor):
     log.write_text("")
     py = sys.executable
     t0 = time.time()
-    run([py, "scripts/seed_data.py", "--seed", str(seed), "--anchor-time", anchor], env, log)
-    run([py, "scripts/train_model.py"], env, log)
+    # Each step runs in the seed's temp folder, so MLflow's ./mlruns artifacts land there, not in the repo.
+    scripts = ROOT / "scripts"
+    run([py, str(scripts / "seed_data.py"), "--seed", str(seed), "--anchor-time", anchor], env, log, tmp)
+    run([py, str(scripts / "train_model.py")], env, log, tmp)
     out = out_dir / f"seed_{seed}.json"
-    run([py, "scripts/verify_metrics.py", "--output", str(out)], env, log)
+    run([py, str(scripts / "verify_metrics.py"), "--output", str(out)], env, log, tmp)
     res = json.loads(out.read_text())
     res["_run"] = {"seed": seed, "anchor_time": anchor, "seconds": round(time.time() - t0, 1),
                    "finished_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}

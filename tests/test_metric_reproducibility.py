@@ -35,7 +35,7 @@ RUNNER = textwrap.dedent('''
 
     _dt.datetime = FakeDateTime   # project modules import datetime after this line
 
-    sys.path.insert(0, "scripts")
+    sys.path.insert(0, sys.argv[4])   # scripts/ of the repo; cwd is the temp folder
     import seed_data, verify_metrics
     seed_data.seed(base_seed=int(sys.argv[2]), anchor=_dt.datetime.fromisoformat(sys.argv[3]),
                    n_users=300, n_days=30)
@@ -56,8 +56,9 @@ def _run(tmp_path: Path, name: str, clock: str, seed: int, anchor: str) -> dict:
         PYTHONPATH=str(ROOT),
         PYTHONHASHSEED="0",
     )
-    r = subprocess.run([sys.executable, "-c", RUNNER, clock, str(seed), anchor],
-                       cwd=ROOT, env=env, capture_output=True, text=True, timeout=600)
+    # cwd is the run's temp folder: MLflow writes its artifacts to ./mlruns there, not into the repo.
+    r = subprocess.run([sys.executable, "-c", RUNNER, clock, str(seed), anchor, str(ROOT / "scripts")],
+                       cwd=d, env=env, capture_output=True, text=True, timeout=600)
     assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-3000:]
     line = [l for l in r.stdout.splitlines() if l.startswith("RESULT ")][-1]
     return json.loads(line[len("RESULT "):])
@@ -67,3 +68,4 @@ def test_same_seed_and_anchor_give_identical_metrics_on_different_days(tmp_path)
     early = _run(tmp_path, "early", "2027-01-03T09:15:00", seed=3, anchor=anchor)
     late = _run(tmp_path, "late", "2027-03-15T21:40:00", seed=3, anchor=anchor)
     assert early == late
+    assert not (ROOT / "mlruns").exists(), "the test wrote MLflow artifacts into the repo"

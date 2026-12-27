@@ -12,6 +12,9 @@ local_store/
 local_store/fraud.db*
 local_store/test_api.db
 local_store/mlruns/
+# MLflow 3 with a SQLite store puts artifacts in ./mlruns of the working directory
+mlruns/
+mlartifacts/
 local_store/model_registry/
 /data/
 .hypothesis/
